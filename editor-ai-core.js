@@ -1,5 +1,5 @@
 /**
- * AutoCut Studio AI v6.0 — Core Engine (Tương thích 100% với 5 Add-on cắm rời v7)
+ * AutoCut Studio AI v6.0 — Core Engine (Bản vá chống treo tua khung hình & xuất video ổn định)
  * CÁCH LY 100%: Không chạm auth.js, crm.html, autocut_saas/users hay autocut_crm_isolated.
  */
 (function () {
@@ -106,9 +106,38 @@
   let copilotHistory = [];
   let sttTranscriptLines = [];
   let isRendering = false;
+  let isExportingNow = false;
+  let renderRunToken = 0;
   let previewAnimId = null;
   let grainCanvas = null;
   let syncTimer = null;
+
+  // Hàm tua video an toàn: tự thoát sau 1.2s nếu trình duyệt không phát sự kiện seeked
+  function safeSeekVideo(v, targetSec, timeoutMs = 1200) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        v.removeEventListener('seeked', finish);
+        clearTimeout(tm);
+        resolve();
+      };
+      const tm = setTimeout(finish, timeoutMs);
+      v.addEventListener('seeked', finish);
+      try {
+        const clamped = Math.max(0, Math.min(Number.isFinite(v.duration) ? Math.max(0, v.duration - 0.05) : targetSec, targetSec));
+        if (Math.abs((v.currentTime || 0) - clamped) < 0.015) {
+          finish();
+          return;
+        }
+        v.currentTime = clamped;
+        if (!v.seeking) setTimeout(finish, 40);
+      } catch (_) {
+        finish();
+      }
+    });
+  }
 
   function setSyncBadge(text, color = '#4ade80') {
     const el = document.getElementById('ac-sync-badge');
@@ -399,17 +428,12 @@
           for (let i = 0; i < count && rawFrames.length < maxTotalFrames; i++) {
             const ratio = count === 1 ? 0.35 : (0.08 + (0.84 * i) / (count - 1));
             const t = Math.min(dur - 0.1, Math.max(0.05, dur * ratio));
-            await new Promise((resSeek) => {
-              const done = () => {
-                v.removeEventListener('seeked', done);
-                ctx.drawImage(v, 0, 0, tw, th);
-                const b64 = canvas.toDataURL('image/jpeg', 0.65).split(',')[1];
-                if (b64) { rawFrames.push(b64); frameMeta.push({ clipIndex: cIdx, t: Number(t.toFixed(1)) }); }
-                resSeek();
-              };
-              v.addEventListener('seeked', done);
-              v.currentTime = t;
-            });
+            await safeSeekVideo(v, t, 1500);
+            try {
+              ctx.drawImage(v, 0, 0, tw, th);
+              const b64 = canvas.toDataURL('image/jpeg', 0.65).split(',')[1];
+              if (b64) { rawFrames.push(b64); frameMeta.push({ clipIndex: cIdx, t: Number(t.toFixed(1)) }); }
+            } catch (_) {}
           }
           resolve();
         };
@@ -628,18 +652,20 @@
       await new Promise((resolve) => {
         const v = document.createElement('video');
         v.muted = true; v.crossOrigin = 'anonymous'; v.src = clip.url;
-        v.onloadedmetadata = () => { v.currentTime = Math.min(v.duration - 0.1, (seg?.startSec || 0) + 0.5); };
-        v.onseeked = () => {
-          const lut = LUT_PRESETS[currentMasterPlan?.lutPreset] || LUT_PRESETS.tiktok_commerce;
-          ctx.save();
-          ctx.filter = lut.filter;
-          const sc = Math.max(720 / (v.videoWidth || 720), 1280 / (v.videoHeight || 1280));
-          const dw = (v.videoWidth || 720) * sc;
-          const dh = (v.videoHeight || 1280) * sc;
-          const dx = Math.min(0, Math.max(720 - dw, 360 - (seg?.focalX ?? 0.5) * dw));
-          const dy = Math.min(0, Math.max(1280 - dh, 640 - (seg?.focalY ?? 0.5) * dh));
-          ctx.drawImage(v, dx, dy, dw, dh);
-          ctx.restore();
+        v.onloadedmetadata = async () => {
+          await safeSeekVideo(v, Math.min(v.duration - 0.1, (seg?.startSec || 0) + 0.5), 1500);
+          try {
+            const lut = LUT_PRESETS[currentMasterPlan?.lutPreset] || LUT_PRESETS.tiktok_commerce;
+            ctx.save();
+            ctx.filter = lut.filter;
+            const sc = Math.max(720 / (v.videoWidth || 720), 1280 / (v.videoHeight || 1280));
+            const dw = (v.videoWidth || 720) * sc;
+            const dh = (v.videoHeight || 1280) * sc;
+            const dx = Math.min(0, Math.max(720 - dw, 360 - (seg?.focalX ?? 0.5) * dw));
+            const dy = Math.min(0, Math.max(1280 - dh, 640 - (seg?.focalY ?? 0.5) * dh));
+            ctx.drawImage(v, dx, dy, dw, dh);
+            ctx.restore();
+          } catch (_) {}
           resolve();
         };
         v.onerror = resolve;
@@ -1018,8 +1044,23 @@
 
   // ================= 8. ĐỘNG CƠ RENDER ĐA CLIP + TRỘN ÂM ĐA KÊNH =================
   async function executeRenderPipeline(exportFile = false) {
-    if (!currentMasterPlan || !ensureClipsAvailable() || isRendering) return;
+    if (!currentMasterPlan || !ensureClipsAvailable()) return;
+
+    // Nếu đang Xem Thử mà bấm Xuất Video (hoặc bấm lại Xem Thử), tự dừng Xem Thử để chạy mới ngay
+    if (isRendering) {
+      if (isExportingNow) return;
+      renderRunToken += 1;
+      cancelAnimationFrame(previewAnimId);
+      const waitStart = performance.now();
+      while (isRendering && performance.now() - waitStart < 700) {
+        await new Promise((r) => setTimeout(r, 35));
+      }
+      if (isRendering) return;
+    }
+
+    const myToken = ++renderRunToken;
     isRendering = true;
+    isExportingNow = Boolean(exportFile);
 
     const progEl = document.getElementById('ac-render-progress');
     const canvas = document.getElementById('ac-pro-preview-canvas');
@@ -1052,6 +1093,7 @@
     try {
       const neededClips = [...new Set(currentMasterPlan.segments.map((s) => Math.min(loadedClips.length - 1, Math.max(0, Number(s.clipIndex) || 0))))];
       for (const ci of neededClips) {
+        if (myToken !== renderRunToken) break;
         const v = document.createElement('video');
         v.src = loadedClips[ci].url; v.crossOrigin = 'anonymous'; v.playsInline = true; v.muted = false;
         await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error(`Lỗi nạp Clip #${ci + 1}`)); });
@@ -1082,11 +1124,18 @@
           { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
           { mime: 'video/mp4', ext: 'mp4' },
           { mime: 'video/webm;codecs=vp9,opus', ext: 'webm' },
+          { mime: 'video/webm;codecs=vp8,opus', ext: 'webm' },
           { mime: 'video/webm', ext: 'webm' }
         ];
         const found = cands.find((c) => window.MediaRecorder && MediaRecorder.isTypeSupported(c.mime));
         if (found) { chosenMime = found.mime; fileExt = found.ext; }
-        mediaRecorder = new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 5200000 });
+        try {
+          mediaRecorder = new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 5200000 });
+        } catch (_) {
+          mediaRecorder = new MediaRecorder(stream);
+          chosenMime = mediaRecorder.mimeType || 'video/webm';
+          fileExt = chosenMime.includes('mp4') ? 'mp4' : 'webm';
+        }
         mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) recordedChunks.push(e.data); };
         mediaRecorder.start(250);
       }
@@ -1099,24 +1148,31 @@
       let elapsedOut = 0;
 
       for (let i = 0; i < segs.length; i++) {
+        if (myToken !== renderRunToken) break;
         const seg = segs[i];
         const ci = Math.min(loadedClips.length - 1, Math.max(0, Number(seg.clipIndex) || 0));
         const v = videoPool.get(ci);
+        if (!v) continue;
+
         progEl.textContent = exportFile
           ? `🎬 Đang Render cảnh ${i + 1}/${segs.length} (Clip #${ci + 1}): ${seg.label}...`
           : `▶️ Phát thử cảnh ${i + 1}/${segs.length} (Clip #${ci + 1}): ${seg.label}`;
 
         v.playbackRate = seg.speed;
-        v.currentTime = seg.startSec;
-        await new Promise((r) => { const d = () => { v.removeEventListener('seeked', d); r(); }; v.addEventListener('seeked', d); });
+        await safeSeekVideo(v, seg.startSec, 1200);
+        if (myToken !== renderRunToken) break;
+
         if (activeSkills.has('sfx_synth') && seg.sfx && seg.sfx !== 'none') triggerSFX(audioCtx, mixBus, seg.sfx, sfxVol);
 
-        await v.play();
+        await v.play().catch(() => {});
         const segStartWall = performance.now();
-        const segOutDur = (seg.endSec - seg.startSec) / seg.speed;
+        const segOutDur = Math.max(0.25, (seg.endSec - seg.startSec) / seg.speed);
 
         await new Promise((resolveSeg) => {
           function tick() {
+            if (myToken !== renderRunToken) {
+              v.pause(); cancelAnimationFrame(previewAnimId); resolveSeg(); return;
+            }
             const le = (performance.now() - segStartWall) / 1000;
             const curOut = elapsedOut + le;
             if (activeSkills.has('sfx_synth') && activeSkills.has('stickers')) {
@@ -1127,7 +1183,7 @@
               });
             }
             drawVideoFrameV6(ctx, v, w, h, seg, Math.min(1, le / Math.max(0.1, segOutDur)), lut, curOut, currentMasterPlan);
-            if (v.currentTime >= seg.endSec || v.ended || le >= segOutDur + 0.08) {
+            if (v.currentTime >= seg.endSec || v.ended || le >= segOutDur + 0.12) {
               v.pause(); cancelAnimationFrame(previewAnimId); resolveSeg(); return;
             }
             previewAnimId = requestAnimationFrame(tick);
@@ -1137,12 +1193,13 @@
         elapsedOut += segOutDur;
       }
 
-      if (activeSkills.has('end_card') && currentMasterPlan.endCard?.enabled) {
+      if (myToken === renderRunToken && activeSkills.has('end_card') && currentMasterPlan.endCard?.enabled) {
         const endDur = Number(currentMasterPlan.endCard.durationSec || 1.8);
         if (activeSkills.has('sfx_synth')) triggerSFX(audioCtx, mixBus, 'sparkle', sfxVol);
         const endStart = performance.now();
         await new Promise((resEnd) => {
           function tickEnd() {
+            if (myToken !== renderRunToken) { cancelAnimationFrame(previewAnimId); resEnd(); return; }
             const le = (performance.now() - endStart) / 1000;
             const prog = Math.min(1, le / endDur);
             ctx.save();
@@ -1161,23 +1218,34 @@
         });
       }
 
-      if (exportFile && mediaRecorder) {
-        await new Promise((r) => { mediaRecorder.onstop = r; mediaRecorder.stop(); });
+      if (myToken === renderRunToken && exportFile && mediaRecorder) {
+        await new Promise((r) => {
+          const tm = setTimeout(r, 2500);
+          mediaRecorder.onstop = () => { clearTimeout(tm); r(); };
+          if (mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+          else { clearTimeout(tm); r(); }
+        });
+        if (!recordedChunks.length) throw new Error('Không ghi được dữ liệu video (trình duyệt bị thu nhỏ hoặc chặn MediaRecorder).');
         const blob = new Blob(recordedChunks, { type: chosenMime });
-        const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+        const dlUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = dlUrl;
         a.download = `AutoCut-Pro-v6-${Date.now()}.${fileExt}`; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(dlUrl), 15000);
         progEl.innerHTML = `<span style="color:#4ade80;">✓ Đã xuất xong video thành phẩm (.${fileExt})!</span>`;
-      } else {
+      } else if (myToken === renderRunToken) {
         progEl.innerHTML = `<span style="color:#4ade80;">✓ Phát thử xong! Bấm "Render & Xuất Video" để tải file về máy.</span>`;
       }
     } catch (err) {
-      progEl.innerHTML = `<span style="color:#f87171;">⚠️ Lỗi Render: ${err.message}</span>`;
+      if (myToken === renderRunToken) {
+        progEl.innerHTML = `<span style="color:#f87171;">⚠️ Lỗi Render: ${err.message}</span>`;
+      }
     } finally {
       videoPool.forEach((v) => v.pause());
       if (bgmAudio) { bgmAudio.pause(); bgmAudio.currentTime = 0; }
       if (voiceAudio) { voiceAudio.pause(); voiceAudio.currentTime = 0; }
       audioCtx.close().catch(() => {});
       isRendering = false;
+      isExportingNow = false;
     }
   }
 
