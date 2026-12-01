@@ -1,5 +1,5 @@
 /**
- * AutoCut Studio AI — Add-on #11: Center-Screen Video Stage + Karaoke Word Captions + Free CC0 B-Roll + Watchdog
+ * AutoCut Studio AI — Add-on #11 v2.0: Toggleable Center-Screen Video Stage + Karaoke Word Captions + Free CC0 B-Roll + Watchdog
  * Plugin cắm rời độc lập: Không sửa auth.js, crm.html, editor.js, editor-ai-core.js, worker.js hay 10 add-on trước.
  * Đồng bộ nhánh riêng: autocut_saas/studio_addons/v7_captions_broll
  */
@@ -46,6 +46,7 @@
   function defaultState() {
     return {
       centerStage: true,
+      stageMinimized: false,
       karaokeEnabled: true,
       autoMuteOldSubs: true,
       styleId: 'hormozi_pop',
@@ -141,8 +142,48 @@
     } catch (_) {}
   }
 
-  // ================= 1. SÂN KHẤU XEM THỬ VIDEO CHÍNH GIỮA MÀN HÌNH (CENTER THEATER STAGE) =================
-  function repositionCenterStage() {
+  // ================= 1. SÂN KHẤU XEM THỬ CHÍNH GIỮA MÀN HÌNH CÓ NÚT ĐÓNG / MỞ / THU GỌN =================
+  function updateToggleControlsUI() {
+    const isOpen = Boolean(state.centerStage);
+    const chk = document.getElementById('accb-stage-chk');
+    if (chk) chk.checked = isOpen;
+
+    const fabToggle = document.getElementById('accb-floating-toggle');
+    if (fabToggle) {
+      fabToggle.textContent = isOpen ? '🎬 Xem Thử: BẬT' : '🎬 Xem Thử: TẮT';
+      fabToggle.style.background = isOpen
+        ? 'linear-gradient(135deg, #0284c7, #10b981)'
+        : '#1e293b';
+      fabToggle.style.borderColor = isOpen ? '#6ee7b7' : '#475569';
+      fabToggle.style.color = isOpen ? '#ffffff' : '#cbd5e1';
+    }
+
+    const reopenBtn = document.getElementById('accb-reopen-stage');
+    if (reopenBtn) {
+      reopenBtn.textContent = isOpen ? '🖥️ Đang Mở Ở Giữa Màn Hình (Bấm Để Tắt)' : '🖥️ Mở Khung Xem Thử Chính Giữa';
+      reopenBtn.style.background = isOpen ? '#0f766e' : 'linear-gradient(135deg, #6366f1, #8b5cf6)';
+    }
+
+    const minBtn = document.getElementById('accb-min-btn');
+    const bodyWrap = document.getElementById('accb-stage-body');
+    if (minBtn && bodyWrap) {
+      bodyWrap.style.display = state.stageMinimized ? 'none' : 'flex';
+      minBtn.textContent = state.stageMinimized ? '➕ Mở rộng' : '➖ Thu gọn';
+    }
+  }
+
+  function repositionFloatingAndStage() {
+    const fabToggle = document.getElementById('accb-floating-toggle');
+    if (fabToggle) {
+      if (window.innerWidth <= 640) {
+        fabToggle.style.left = '16px';
+        fabToggle.style.bottom = '64px';
+      } else {
+        fabToggle.style.left = '240px';
+        fabToggle.style.bottom = '16px';
+      }
+    }
+
     const stage = document.getElementById('accb-center-stage');
     if (!stage || stage.style.display === 'none') return;
     const drawer = document.getElementById('ac-pro-drawer');
@@ -156,29 +197,57 @@
     }
   }
 
+  function mountFloatingStageToggle() {
+    if (document.getElementById('accb-floating-toggle')) return;
+    const btn = document.createElement('button');
+    btn.id = 'accb-floating-toggle';
+    btn.type = 'button';
+    btn.title = 'Bật hoặc tắt bảng mẫu xem thử video chính giữa màn hình';
+    btn.style.cssText = 'position:fixed; left:240px; bottom:16px; z-index:9995; border:1.5px solid #6ee7b7; border-radius:999px; padding:10px 15px; font-size:12.5px; font-weight:800; cursor:pointer; box-shadow:0 8px 24px rgba(0,0,0,0.55); font-family:system-ui,sans-serif; transition:all 0.2s ease;';
+    btn.onclick = () => setCenterStageOpen(!state.centerStage, true);
+    document.body.appendChild(btn);
+    repositionFloatingAndStage();
+    updateToggleControlsUI();
+  }
+
   function ensureCenterStageElement() {
     let stage = document.getElementById('accb-center-stage');
     if (stage) return stage;
 
     stage = document.createElement('div');
     stage.id = 'accb-center-stage';
-    stage.style.cssText = 'position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); z-index:9990; background:rgba(9,14,28,0.96); border:1.5px solid #38bdf8; border-radius:16px; padding:12px 14px; box-shadow:0 24px 80px rgba(0,0,0,0.88); backdrop-filter:blur(10px); display:none; flex-direction:column; align-items:center; font-family:system-ui,sans-serif; color:#f1f5f9;';
+    stage.style.cssText = 'position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); z-index:9990; background:rgba(9,14,28,0.96); border:1.5px solid #38bdf8; border-radius:16px; padding:11px 14px; box-shadow:0 24px 80px rgba(0,0,0,0.88); backdrop-filter:blur(10px); display:none; flex-direction:column; align-items:center; font-family:system-ui,sans-serif; color:#f1f5f9; min-width:300px;';
     stage.innerHTML = `
-      <div style="width:100%; display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
-        <span style="font-size:12px; font-weight:800; color:#38bdf8;">🎬 MÀN HÌNH XEM THỬ & XUẤT VIDEO PRO</span>
-        <button type="button" id="accb-dock-back" style="border:1px solid #334155; background:#1e293b; color:#cbd5e1; border-radius:7px; padding:4px 9px; font-size:11px; font-weight:700; cursor:pointer;">↙️ Thu về ngăn kéo</button>
+      <div style="width:100%; display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+        <span style="font-size:12px; font-weight:800; color:#38bdf8;">🎬 BẢNG MẪU XEM THỬ VIDEO</span>
+        <div style="display:flex; gap:5px; align-items:center;">
+          <button type="button" id="accb-min-btn" style="border:1px solid #334155; background:#1e293b; color:#cbd5e1; border-radius:7px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">➖ Thu gọn</button>
+          <button type="button" id="accb-close-stage" style="border:1px solid #991b1b; background:#7f1d1d; color:#fecaca; border-radius:7px; padding:4px 9px; font-size:11px; font-weight:800; cursor:pointer;" title="Đóng bảng xem thử (Esc)">✕ Đóng</button>
+        </div>
       </div>
-      <div id="accb-stage-canvas-wrap" style="position:relative; display:flex; align-items:center; justify-content:center; background:#000; border-radius:12px; overflow:hidden; border:1px solid #334155;"></div>
-      <div id="accb-stage-status" style="font-size:11.5px; color:#fbbf24; margin-top:7px; text-align:center; min-height:16px;"></div>
-      <div style="width:100%; display:flex; gap:7px; margin-top:8px; flex-wrap:wrap; justify-content:center;">
-        <button type="button" id="accb-st-play" style="border:none; border-radius:8px; padding:8px 14px; font-size:12px; font-weight:800; cursor:pointer; color:#fff; background:linear-gradient(135deg,#6366f1,#8b5cf6);">▶️ Xem Thử</button>
-        <button type="button" id="accb-st-export" style="border:none; border-radius:8px; padding:8px 14px; font-size:12px; font-weight:800; cursor:pointer; color:#052e16; background:#10b981;">⬇️ Render & Xuất Video</button>
-        <button type="button" id="accb-st-zone" style="border:1px solid #047857; border-radius:8px; padding:8px 11px; font-size:11.5px; font-weight:700; cursor:pointer; color:#6ee7b7; background:#064e3b;">📐 Lưới Safe-Zone</button>
+
+      <div id="accb-stage-body" style="width:100%; display:flex; flex-direction:column; align-items:center;">
+        <div id="accb-stage-canvas-wrap" style="position:relative; display:flex; align-items:center; justify-content:center; background:#000; border-radius:12px; overflow:hidden; border:1px solid #334155; min-width:260px; min-height:160px;">
+          <div id="accb-empty-stage-msg" style="padding:20px; text-align:center; font-size:11.5px; color:#94a3b8; max-width:280px; line-height:1.45;">
+            Chưa có bản dựng nào đang mở.<br/>Hãy chọn video thô và bấm <b>Quét / Dựng Pro</b> trong ngăn kéo bên phải!
+          </div>
+        </div>
+        <div id="accb-stage-status" style="font-size:11.5px; color:#fbbf24; margin-top:7px; text-align:center; min-height:16px;"></div>
+        <div style="width:100%; display:flex; gap:7px; margin-top:7px; flex-wrap:wrap; justify-content:center;">
+          <button type="button" id="accb-st-play" style="border:none; border-radius:8px; padding:8px 14px; font-size:12px; font-weight:800; cursor:pointer; color:#fff; background:linear-gradient(135deg,#6366f1,#8b5cf6);">▶️ Xem Thử</button>
+          <button type="button" id="accb-st-export" style="border:none; border-radius:8px; padding:8px 14px; font-size:12px; font-weight:800; cursor:pointer; color:#052e16; background:#10b981;">⬇️ Render & Xuất Video</button>
+          <button type="button" id="accb-st-zone" style="border:1px solid #047857; border-radius:8px; padding:8px 11px; font-size:11.5px; font-weight:700; cursor:pointer; color:#6ee7b7; background:#064e3b;">📐 Safe-Zone</button>
+        </div>
       </div>
     `;
     document.body.appendChild(stage);
 
-    document.getElementById('accb-dock-back').onclick = () => dockCanvasToDrawer();
+    document.getElementById('accb-close-stage').onclick = () => setCenterStageOpen(false, true);
+    document.getElementById('accb-min-btn').onclick = () => {
+      state.stageMinimized = !state.stageMinimized;
+      updateToggleControlsUI();
+      saveState(false);
+    };
     document.getElementById('accb-st-play').onclick = () => document.getElementById('ac-btn-play-edl')?.click();
     document.getElementById('accb-st-export').onclick = () => document.getElementById('ac-btn-export-edl')?.click();
     document.getElementById('accb-st-zone').onclick = () => {
@@ -186,53 +255,72 @@
       if (zChk) { zChk.checked = !zChk.checked; zChk.dispatchEvent(new Event('change', { bubbles: true })); }
     };
 
-    window.addEventListener('resize', repositionCenterStage);
+    window.addEventListener('resize', repositionFloatingAndStage);
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.centerStage) {
+        setCenterStageOpen(false, true);
+      }
+    });
     document.addEventListener('click', (e) => {
       if (e.target && e.target.closest && e.target.closest('#ac-pro-fab, #ac-pro-close')) {
-        setTimeout(repositionCenterStage, 60);
+        setTimeout(repositionFloatingAndStage, 60);
       }
     });
 
     return stage;
   }
 
+  function setCenterStageOpen(open, persist = true) {
+    state.centerStage = Boolean(open);
+    if (state.centerStage) {
+      state.stageMinimized = false;
+      moveCanvasToCenterStage();
+    } else {
+      dockCanvasToDrawer();
+    }
+    updateToggleControlsUI();
+    if (persist) saveState(true);
+  }
+
   function moveCanvasToCenterStage() {
-    const canvas = document.getElementById('ac-pro-preview-canvas');
-    if (!canvas) return;
     const stage = ensureCenterStageElement();
     const wrap = document.getElementById('accb-stage-canvas-wrap');
+    const emptyMsg = document.getElementById('accb-empty-stage-msg');
+    const canvas = document.getElementById('ac-pro-preview-canvas');
 
-    if (canvas.parentElement && canvas.parentElement !== wrap) {
-      originalCanvasSlot = canvas.parentElement;
-      if (!document.getElementById('accb-drawer-placeholder')) {
-        const ph = document.createElement('div');
-        ph.id = 'accb-drawer-placeholder';
-        ph.style.cssText = 'background:#090f1d; border:1px dashed #38bdf8; border-radius:10px; padding:12px; text-align:center;';
-        ph.innerHTML = `
-          <div style="font-size:11.5px; color:#38bdf8; font-weight:700; margin-bottom:6px;">🎬 Khung Xem Thử Video đang hiển thị ở chính giữa màn hình</div>
-          <button type="button" class="acp-btn acp-btn-main" id="accb-reopen-stage" style="font-size:11px; padding:6px 12px;">🖥️ Đưa Lên Chính Giữa Màn Hình</button>
-        `;
-        originalCanvasSlot.appendChild(ph);
-        document.getElementById('accb-reopen-stage').onclick = () => {
-          state.centerStage = true;
-          moveCanvasToCenterStage();
-        };
+    if (canvas) {
+      if (emptyMsg) emptyMsg.style.display = 'none';
+      if (canvas.parentElement && canvas.parentElement !== wrap) {
+        originalCanvasSlot = canvas.parentElement;
+        if (!document.getElementById('accb-drawer-placeholder')) {
+          const ph = document.createElement('div');
+          ph.id = 'accb-drawer-placeholder';
+          ph.style.cssText = 'background:#090f1d; border:1px dashed #38bdf8; border-radius:10px; padding:10px; text-align:center;';
+          ph.innerHTML = `
+            <div style="font-size:11px; color:#94a3b8; margin-bottom:6px;">Khung Xem Thử Video có nút bật/tắt nhanh ở góc dưới bên trái hoặc bấm bên dưới:</div>
+            <button type="button" class="acp-btn acp-btn-main" id="accb-reopen-stage" style="font-size:11px; padding:6px 12px;">🖥️ Đang Mở Ở Giữa Màn Hình (Bấm Để Tắt)</button>
+          `;
+          originalCanvasSlot.appendChild(ph);
+          document.getElementById('accb-reopen-stage').onclick = () => setCenterStageOpen(!state.centerStage, true);
+        }
       }
+
+      wrap.appendChild(canvas);
+      canvas.style.maxHeight = '66vh';
+      canvas.style.maxWidth = '100%';
+      canvas.style.width = 'auto';
+      canvas.style.height = 'auto';
+      canvas.style.display = 'block';
+
+      const szOverlay = document.getElementById('acsz-overlay-ac-pro-preview-canvas');
+      if (szOverlay) wrap.appendChild(szOverlay);
+    } else if (emptyMsg) {
+      emptyMsg.style.display = 'block';
     }
 
-    wrap.appendChild(canvas);
-    canvas.style.maxHeight = '66vh';
-    canvas.style.maxWidth = '100%';
-    canvas.style.width = 'auto';
-    canvas.style.height = 'auto';
-    canvas.style.display = 'block';
-
-    // Chuyển kèm lớp lưới Safe-Zone (Add-on #5) nếu có
-    const szOverlay = document.getElementById('acsz-overlay-ac-pro-preview-canvas');
-    if (szOverlay) wrap.appendChild(szOverlay);
-
     stage.style.display = 'flex';
-    repositionCenterStage();
+    repositionFloatingAndStage();
+    updateToggleControlsUI();
     setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
   }
 
@@ -248,6 +336,7 @@
       if (szOverlay) originalCanvasSlot.appendChild(szOverlay);
       setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
     }
+    updateToggleControlsUI();
   }
 
   // ================= 2. VẼ PHỤ ĐỀ KARAOKE CHẠY TỪNG TỪ & ẢNH B-ROLL =================
@@ -503,10 +592,7 @@
       const progEl = document.getElementById('ac-render-progress');
       const txt = progEl ? (progEl.textContent || '') : '';
       const isActive = txt.includes('Đang Render') || txt.includes('Phát thử');
-      if (!isActive) {
-        clearInterval(watchdogTimer);
-        return;
-      }
+      if (!isActive) { clearInterval(watchdogTimer); return; }
       if (performance.now() - lastFrameDrawnAt > 5500) {
         const warnMsg = '⚠️ Tiến trình đang tạm dừng (do thu nhỏ tab trình duyệt hoặc đứng khung hình). Hãy giữ tab hiển thị trên màn hình!';
         if (progEl && !progEl.textContent.includes('tạm dừng')) progEl.textContent = warnMsg;
@@ -659,15 +745,7 @@
       const step = totalDur / (photos.length + 1);
       photos.forEach((p, idx) => {
         const st = Number((step * (idx + 0.6)).toFixed(1));
-        state.brollCues.push({
-          id: 'br_' + Date.now() + '_' + idx,
-          startSec: st,
-          endSec: Number((st + 3.5).toFixed(1)),
-          title: p.title,
-          url: p.url,
-          mode: state.brollMode,
-          enabled: true
-        });
+        state.brollCues.push({ id: 'br_' + Date.now() + '_' + idx, startSec: st, endSec: Number((st + 3.5).toFixed(1)), title: p.title, url: p.url, mode: state.brollMode, enabled: true });
         getCachedImage(p.url);
       });
       saveState(true);
@@ -709,10 +787,7 @@
   function renderBrollCuesList() {
     const box = document.getElementById('accb-broll-list');
     if (!box) return;
-    if (!state.brollCues.length) {
-      box.innerHTML = '';
-      return;
-    }
+    if (!state.brollCues.length) { box.innerHTML = ''; return; }
     box.innerHTML = state.brollCues.map((c, idx) => `
       <div style="display:flex; align-items:center; justify-content:space-between; gap:5px; background:#090e1a; border:1px solid #263452; border-radius:7px; padding:4px 7px; margin-top:4px; font-size:10.5px;">
         <img src="${escHtml(c.url)}" style="width:28px; height:28px; object-fit:cover; border-radius:4px;" />
@@ -740,6 +815,7 @@
     setV('accb-bmode-sel', state.brollMode);
     const yl = document.getElementById('accb-y-lbl'); if (yl) yl.textContent = state.yPct + '%';
     const sl = document.getElementById('accb-sz-lbl'); if (sl) sl.textContent = state.sizePct + '%';
+    updateToggleControlsUI();
     renderSubtitleQuickEditor();
     renderBrollCuesList();
   }
@@ -748,6 +824,8 @@
     const tabAuto = document.getElementById('ac-tab-auto');
     const autoResult = document.getElementById('ac-auto-result');
     if (!tabAuto || !autoResult || document.getElementById('accb-card')) return false;
+
+    mountFloatingStageToggle();
 
     const card = document.createElement('div');
     card.id = 'accb-card';
@@ -760,7 +838,7 @@
 
       <label style="display:flex; align-items:center; gap:6px; font-size:11px; color:#38bdf8; font-weight:700; cursor:pointer; margin-bottom:5px;">
         <input type="checkbox" id="accb-stage-chk" checked />
-        🖥️ Hiển thị khung Xem Thử Video ở chính giữa màn hình
+        🖥️ Bật bảng mẫu Xem Thử Video ở chính giữa màn hình
       </label>
 
       <label style="display:flex; align-items:center; gap:6px; font-size:11px; color:#e2e8f0; cursor:pointer; margin-bottom:6px;">
@@ -809,12 +887,7 @@
     if (mdCard && mdCard.nextSibling) tabAuto.insertBefore(card, mdCard.nextSibling);
     else tabAuto.prepend(card);
 
-    document.getElementById('accb-stage-chk').onchange = (e) => {
-      state.centerStage = e.target.checked;
-      saveState(true);
-      if (state.centerStage) moveCanvasToCenterStage();
-      else dockCanvasToDrawer();
-    };
+    document.getElementById('accb-stage-chk').onchange = (e) => setCenterStageOpen(e.target.checked, true);
     document.getElementById('accb-kar-chk').onchange = (e) => {
       state.karaokeEnabled = e.target.checked;
       ensureOldStaticSubMuted();
@@ -848,7 +921,6 @@
       e.target.value = '';
     };
 
-    // Theo dõi khi workspace dựng xong để tự động đưa Canvas xem thử ra chính giữa màn hình & đồng bộ tiến trình
     const obs = new MutationObserver(() => {
       const cnv = document.getElementById('ac-pro-preview-canvas');
       if (cnv && state.centerStage && cnv.parentElement && cnv.parentElement.id !== 'accb-stage-canvas-wrap') {
