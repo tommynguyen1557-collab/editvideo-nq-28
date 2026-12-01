@@ -1,10 +1,11 @@
 /**
- * AutoCut Studio AI — Add-on #13 v1.1: Turbo Engine + HTTP/2 Anti-Drop & Auto-Retry
- * Tối ưu chống lỗi net::ERR_HTTP2_PROTOCOL_ERROR / ERR_HTTP2_PING_FAILED:
- *  1. Nén gói thoại 8kHz – 75s/khúc (~1.2MB/khúc, nhẹ hơn 3 lần, không làm nghẽn luồng HTTP/2)
- *  2. Giới hạn tối đa 2 luồng gửi song song thay vì bắn dồn toàn bộ cùng lúc
- *  3. Tự động thử lại tối đa 2 lần (Auto-Retry) khi đứt mạng hoặc gặp lỗi 502/503/504
- * CÁCH LY 100%: Không sửa auth.js, crm.html, editor.js, editor-ai-core.js hay 12 add-on trước.
+ * AutoCut Studio AI — Add-on #13 v2.0: Studio-Quality 16kHz STT Engine + Smart Silence Splitting
+ * Khắc phục triệt để lỗi trích xuất giọng nói sang text sai chữ/lệch giây:
+ *  1. Trộn đủ 2 kênh Stereo -> Mono + Lọc ù nền 80Hz + Resample 16kHz chuẩn chống méo (Anti-Aliasing)
+ *  2. Tự động chuẩn hóa âm lượng (Peak Normalization) giúp giọng nói nhỏ trở nên rõ nét
+ *  3. Tự dò đáy khoảng lặng quanh mốc 45 giây để cắt khúc không chém đôi từ, truyền chunkDurationSec neo thời gian
+ *  4. Giữ giới hạn 2 luồng song song + Auto-Retry chống lỗi HTTP/2 và chia sẻ Cache 0ms cho Lọc Câu Lặp
+ * CÁCH LY 100%: Không sửa auth.js, crm.html, editor.js, editor-ai-core.js hay các add-on trước.
  */
 (function () {
   'use strict';
@@ -37,7 +38,7 @@
     return btoa(bin);
   }
 
-  function encodeMonoWavFast(samples, sampleRate) {
+  function encodeMonoWav16Bit(samples, sampleRate) {
     const buf = new ArrayBuffer(44 + samples.length * 2);
     const view = new DataView(buf);
     const w = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
@@ -54,7 +55,6 @@
     return new Uint8Array(buf);
   }
 
-  // Chạy tối đa `limit` tác vụ song song để tránh nghẽn luồng HTTP/2
   async function runWithConcurrency(items, limit, workerFn) {
     const results = new Array(items.length);
     let nextIdx = 0;
@@ -69,7 +69,6 @@
     return results;
   }
 
-  // Tự động thử lại khi gặp lỗi đứt luồng HTTP/2 hoặc lỗi cổng tạm thời (502/503/504)
   async function fetchWithRetry(fetchFn, input, init, maxRetries = 2) {
     let lastErr = null;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -91,9 +90,31 @@
     throw lastErr || new Error('Đứt kết nối mạng tới máy chủ AI');
   }
 
-  // Tách tiếng chuẩn thoại 8kHz – 75s/khúc (~1.2MB/khúc, tải lên ổn định không nghẽn HTTP/2)
-  async function fastExtractParallelChunks(file, chunkSec = 75) {
-    const targetRate = 8000;
+  // Tìm điểm cắt có năng lượng âm thanh thấp nhất trong vùng ±4s quanh vị trí mục tiêu (không cắt giữa chữ)
+  function findQuietCutSample(mono, sampleRate, targetSample, searchRadiusSec = 4) {
+    const winSamples = Math.floor(sampleRate * 0.05); // 50ms
+    const radius = Math.floor(sampleRate * searchRadiusSec);
+    const start = Math.max(winSamples, targetSample - radius);
+    const end = Math.min(mono.length - winSamples, targetSample + radius);
+
+    let bestPos = targetSample;
+    let lowestRms = Infinity;
+    for (let pos = start; pos <= end; pos += winSamples) {
+      let sum = 0;
+      const stop = Math.min(mono.length, pos + winSamples);
+      for (let j = pos; j < stop; j++) sum += mono[j] * mono[j];
+      const rms = sum / Math.max(1, stop - pos);
+      if (rms < lowestRms) {
+        lowestRms = rms;
+        bestPos = pos + Math.floor(winSamples / 2);
+      }
+    }
+    return bestPos;
+  }
+
+  // Tách tiếng chuẩn 16kHz chống méo + Gộp Stereo + Lọc ù 80Hz + Chuẩn hóa âm lượng + Cắt khoảng lặng 45s
+  async function extractStudioSpeechChunks(file, targetChunkSec = 45) {
+    const targetRate = 16000;
     const rawBuf = await file.arrayBuffer();
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     const ctx = new AudioCtx();
@@ -105,25 +126,89 @@
     }
 
     const totalDur = decoded.duration || 1;
-    const ch0 = decoded.getChannelData(0);
-    const ratio = decoded.sampleRate / targetRate;
-    const outLen = Math.max(1, Math.floor(ch0.length / ratio));
-    const mono = new Float32Array(outLen);
-    for (let i = 0; i < outLen; i++) {
-      mono[i] = ch0[Math.floor(i * ratio)] || 0;
+    const numCh = decoded.numberOfChannels || 1;
+
+    // 1. Gộp tất cả kênh Stereo thành Mono đồng đều (tránh mất giọng nếu mic cài áo chỉ vào 1 bên kênh)
+    const targetLen = Math.max(1, Math.ceil(totalDur * targetRate));
+    let mono = null;
+    try {
+      const offline = new OfflineAudioContext(1, targetLen, targetRate);
+      const monoInput = offline.createBuffer(1, decoded.length, decoded.sampleRate);
+      const mixOut = monoInput.getChannelData(0);
+      const gainPerCh = 1 / numCh;
+      for (let c = 0; c < numCh; c++) {
+        const chData = decoded.getChannelData(c);
+        for (let i = 0; i < decoded.length; i++) mixOut[i] += chData[i] * gainPerCh;
+      }
+
+      const src = offline.createBufferSource();
+      src.buffer = monoInput;
+
+      // Lọc thông cao 80Hz cắt tiếng ù gió/điều hòa mà giữ nguyên 100% giọng người
+      const hp = offline.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 80;
+
+      src.connect(hp);
+      hp.connect(offline.destination);
+      src.start(0);
+
+      const rendered = await offline.startRendering();
+      mono = new Float32Array(rendered.getChannelData(0));
+    } catch (_) {
+      // Dự phòng boxcar-averaging chống méo nếu OfflineAudioContext bị hạn chế
+      const ch0 = decoded.getChannelData(0);
+      const ch1 = numCh > 1 ? decoded.getChannelData(1) : null;
+      const ratio = decoded.sampleRate / targetRate;
+      const outLen = Math.max(1, Math.floor(ch0.length / ratio));
+      mono = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const s0 = Math.floor(i * ratio);
+        const s1 = Math.min(ch0.length, Math.max(s0 + 1, Math.floor((i + 1) * ratio)));
+        let acc = 0;
+        for (let j = s0; j < s1; j++) {
+          acc += ch1 ? (ch0[j] + ch1[j]) * 0.5 : ch0[j];
+        }
+        mono[i] = acc / Math.max(1, s1 - s0);
+      }
     }
 
-    const chunks = [];
-    const samplesPerChunk = chunkSec * targetRate;
-    for (let s = 0; s < mono.length; s += samplesPerChunk) {
-      const slice = mono.subarray(s, Math.min(mono.length, s + samplesPerChunk));
-      if (slice.length < targetRate * 0.35) continue;
-      chunks.push({
-        offsetSec: s / targetRate,
-        base64: uint8ToBase64Fast(encodeMonoWavFast(slice, targetRate)),
-        mime: 'audio/wav'
-      });
+    // 2. Chuẩn hóa âm lượng (Peak Normalization lên 0.92) để AI nghe rõ ngay cả đoạn nói nhỏ
+    let peak = 0;
+    for (let i = 0; i < mono.length; i++) {
+      const a = Math.abs(mono[i]);
+      if (a > peak) peak = a;
     }
+    if (peak > 0.004 && peak < 0.85) {
+      const boost = Math.min(10, 0.92 / peak);
+      for (let i = 0; i < mono.length; i++) {
+        mono[i] = Math.max(-1, Math.min(1, mono[i] * boost));
+      }
+    }
+
+    // 3. Cắt khúc thông minh tại đáy khoảng lặng quanh mỗi 45 giây (~1.44MB WAV/khúc)
+    const chunks = [];
+    const targetSamples = targetChunkSec * targetRate;
+    let cursor = 0;
+    while (cursor < mono.length) {
+      const remaining = mono.length - cursor;
+      let endSample = mono.length;
+      if (remaining > targetSamples * 1.18) {
+        endSample = findQuietCutSample(mono, targetRate, cursor + targetSamples, 4);
+      }
+      const slice = mono.subarray(cursor, endSample);
+      if (slice.length >= targetRate * 0.35) {
+        chunks.push({
+          offsetSec: cursor / targetRate,
+          durationSec: slice.length / targetRate,
+          base64: uint8ToBase64Fast(encodeMonoWav16Bit(slice, targetRate)),
+          mime: 'audio/wav'
+        });
+      }
+      if (endSample <= cursor) break;
+      cursor = endSample;
+    }
+
     return { durationSec: totalDur, chunks };
   }
 
@@ -143,19 +228,18 @@
   }
 
   function preTranscribeVideoFile(file) {
-    if (!file || file.size > 165 * 1024 * 1024) return null;
+    if (!file || file.size > 175 * 1024 * 1024) return null;
     const key = fileKey(file);
     if (FILE_SIG_CACHE.has(key)) return FILE_SIG_CACHE.get(key);
 
     const job = (async () => {
       const t0 = performance.now();
-      updateTurboBadge(`⚡ Turbo: Đang tách tiếng nhẹ 8kHz "${file.name.slice(0, 18)}"...`, '#38bdf8');
-      const { durationSec, chunks } = await fastExtractParallelChunks(file, 75);
+      updateTurboBadge(`🎙️ Đang lọc âm 16kHz & tách khoảng lặng "${file.name.slice(0, 18)}"...`, '#38bdf8');
+      const { durationSec, chunks } = await extractStudioSpeechChunks(file, 45);
       const proxy = (window.AutoCutAuth && window.AutoCutAuth.getAIConfig().proxyUrl) || PROXY_URL;
 
-      // Chỉ gửi tối đa 2 khúc song song để giữ luồng HTTP/2 ổn định
-      const results = await runWithConcurrency(chunks, 2, async (ch, idx) => {
-        updateTurboBadge(`⚡ Turbo: Đang bóc băng đoạn ${idx + 1}/${chunks.length}...`, '#38bdf8');
+      let doneCount = 0;
+      const results = await runWithConcurrency(chunks, 2, async (ch) => {
         const res = await fetch(proxy, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -163,11 +247,15 @@
             action: 'transcribe',
             audioBase64: ch.base64,
             audioMime: ch.mime,
+            chunkDurationSec: Number(ch.durationSec.toFixed(2)),
             verbatimMode: true
           })
         });
         const data = await res.json();
-        if (!res.ok || data.error) throw new Error(data.error || 'Lỗi bóc băng ngầm');
+        if (!res.ok || data.error) throw new Error(data.error || 'Lỗi bóc băng');
+        doneCount += 1;
+        updateTurboBadge(`🎙️ Đã bóc băng chuẩn 16kHz: ${doneCount}/${chunks.length} đoạn...`, '#38bdf8');
+
         return (data.subtitles || []).map((s) => ({
           ...s,
           startSec: Number((ch.offsetSec + (Number(s.startSec) || 0)).toFixed(2)),
@@ -175,13 +263,13 @@
         }));
       });
 
-      const mergedSubs = results.flat();
+      const mergedSubs = results.flat().sort((a, b) => a.startSec - b.startSec);
       const sec = ((performance.now() - t0) / 1000).toFixed(1);
-      updateTurboBadge(`⚡ Turbo Sẵn Sàng: ${mergedSubs.length} câu thoại (${sec}s • Cache 0ms)`, '#4ade80');
+      updateTurboBadge(`✓ Giọng nói 16kHz sẵn sàng: ${mergedSubs.length} câu (${sec}s)`, '#4ade80');
       return { durationSec, subtitles: mergedSubs };
     })().catch((err) => {
       FILE_SIG_CACHE.delete(key);
-      updateTurboBadge(`⚠️ Turbo chờ chạy thủ công (${err.message.slice(0, 36)})`, '#fbbf24');
+      updateTurboBadge(`⚠️ Chờ chạy thủ công (${err.message.slice(0, 36)})`, '#fbbf24');
       return null;
     });
 
@@ -252,6 +340,11 @@
       if (t.id === 'ac-raw-input' || t.id === 'rawVideoInput') {
         const first = t.files && t.files[0];
         if (first) setTimeout(() => preTranscribeVideoFile(first), 200);
+      } else if (t.id === 'acrr-ext-file') {
+        const first = t.files && t.files[0];
+        if (first && !/\.(srt|vtt)$/i.test(first.name)) {
+          setTimeout(() => preTranscribeVideoFile(first), 200);
+        }
       }
     }, true);
   }
