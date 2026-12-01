@@ -1,5 +1,5 @@
 /**
- * AutoCut Studio AI v6.0 — Core Engine (Bản vá chống treo tua khung hình & xuất video ổn định)
+ * AutoCut Studio AI v6.1 — Core Engine (Nút Dừng Xem Thử Tức Thì & Chống Xung Đột Render Tuyệt Đối)
  * CÁCH LY 100%: Không chạm auth.js, crm.html, autocut_saas/users hay autocut_crm_isolated.
  */
 (function () {
@@ -105,15 +105,100 @@
   let currentCritic = null;
   let copilotHistory = [];
   let sttTranscriptLines = [];
+
+  // Quản lý phiên Xem Thử / Render chống xung đột tuyệt đối
   let isRendering = false;
   let isExportingNow = false;
   let renderRunToken = 0;
   let previewAnimId = null;
+  let activeSessionHandles = null; // { videoPool, bgmAudio, voiceAudio, audioCtx, resolvers: Set }
   let grainCanvas = null;
   let syncTimer = null;
 
-  // Hàm tua video an toàn: tự thoát sau 1.2s nếu trình duyệt không phát sự kiện seeked
-  function safeSeekVideo(v, targetSec, timeoutMs = 1200) {
+  function ensureCenterStageStopButton() {
+    const stPlay = document.getElementById('accb-st-play');
+    if (!stPlay || document.getElementById('accb-st-stop')) return;
+    const stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.id = 'accb-st-stop';
+    stopBtn.textContent = '⏹️ Dừng';
+    stopBtn.title = 'Dừng phát xem thử ngay lập tức';
+    stopBtn.disabled = true;
+    stopBtn.style.cssText = 'border:none; border-radius:8px; padding:8px 13px; font-size:12px; font-weight:800; cursor:not-allowed; color:#fff; background:#dc2626; opacity:0.45; transition:opacity 0.15s;';
+    stopBtn.onclick = () => stopPreviewPipeline(false);
+    stPlay.insertAdjacentElement('afterend', stopBtn);
+  }
+
+  function updatePreviewControlButtons() {
+    ensureCenterStageStopButton();
+    const isPreviewing = isRendering && !isExportingNow;
+
+    const applyStopStyle = (btn) => {
+      if (!btn) return;
+      btn.disabled = !isPreviewing;
+      btn.style.opacity = isPreviewing ? '1' : '0.45';
+      btn.style.cursor = isPreviewing ? 'pointer' : 'not-allowed';
+    };
+    applyStopStyle(document.getElementById('ac-btn-stop-edl'));
+    applyStopStyle(document.getElementById('accb-st-stop'));
+
+    const playBtns = [document.getElementById('ac-btn-play-edl'), document.getElementById('accb-st-play')];
+    playBtns.forEach((b) => {
+      if (!b) return;
+      b.disabled = isExportingNow;
+      b.style.opacity = isExportingNow ? '0.5' : '1';
+      b.textContent = isPreviewing ? '🔄 Phát lại' : '▶️ Xem Thử';
+    });
+
+    const expBtns = [document.getElementById('ac-btn-export-edl'), document.getElementById('accb-st-export')];
+    expBtns.forEach((b) => {
+      if (!b) return;
+      b.disabled = isExportingNow;
+      b.style.opacity = isExportingNow ? '0.6' : '1';
+      b.textContent = isExportingNow ? '⏳ Đang Render...' : '⬇️ Render & Xuất Video';
+    });
+  }
+
+  // Dừng tức thì tiến trình Xem Thử (<1ms) để không bao giờ xung đột với nút Render
+  function stopPreviewPipeline(silent = false) {
+    if (isExportingNow) return false;
+    const wasRunning = isRendering || Boolean(activeSessionHandles);
+    renderRunToken += 1;
+    cancelAnimationFrame(previewAnimId);
+    previewAnimId = null;
+
+    if (activeSessionHandles) {
+      const h = activeSessionHandles;
+      activeSessionHandles = null;
+      if (h.videoPool) {
+        h.videoPool.forEach((v) => { try { v.pause(); } catch (_) {} });
+      }
+      if (h.bgmAudio) { try { h.bgmAudio.pause(); h.bgmAudio.currentTime = 0; } catch (_) {} }
+      if (h.voiceAudio) { try { h.voiceAudio.pause(); h.voiceAudio.currentTime = 0; } catch (_) {} }
+      if (h.audioCtx) { h.audioCtx.close().catch(() => {}); }
+      if (h.resolvers) {
+        h.resolvers.forEach((fn) => { try { fn(); } catch (_) {} });
+        h.resolvers.clear();
+      }
+    }
+
+    isRendering = false;
+    isExportingNow = false;
+    updatePreviewControlButtons();
+
+    if (!silent && wasRunning) {
+      const progEl = document.getElementById('ac-render-progress');
+      if (progEl) {
+        progEl.innerHTML = '<span style="color:#94a3b8;">⏹️ Đã dừng xem thử — Bạn có thể bấm "Render & Xuất Video" ngay.</span>';
+      }
+    }
+    return true;
+  }
+
+  window.__acStopPreview = stopPreviewPipeline;
+
+  // Hàm tua video an toàn: tự thoát ngay khi bấm Dừng hoặc sau 1.2s
+  function safeSeekVideo(v, targetSec, timeoutMs = 1200, sessionHandles = null) {
     return new Promise((resolve) => {
       let done = false;
       const finish = () => {
@@ -121,8 +206,10 @@
         done = true;
         v.removeEventListener('seeked', finish);
         clearTimeout(tm);
+        if (sessionHandles && sessionHandles.resolvers) sessionHandles.resolvers.delete(finish);
         resolve();
       };
+      if (sessionHandles && sessionHandles.resolvers) sessionHandles.resolvers.add(finish);
       const tm = setTimeout(finish, timeoutMs);
       v.addEventListener('seeked', finish);
       try {
@@ -497,6 +584,7 @@
   async function runAutoScanV6() {
     const statusEl = document.getElementById('ac-auto-status');
     if (!ensureClipsAvailable()) { alert('Hãy bấm chọn ít nhất 1 Video Thô (hoặc nhiều clip cùng lúc) trước!'); return; }
+    stopPreviewPipeline(true);
 
     const userHint = (document.getElementById('ac-auto-hint').value || '').trim();
     const brandTag = (document.getElementById('ac-brand-tag').value || '').trim();
@@ -568,6 +656,7 @@
     const logEl = document.getElementById('ac-copilot-log');
     const cmd = (inp?.value || '').trim();
     if (!currentMasterPlan || !cmd) return;
+    stopPreviewPipeline(true);
 
     inp.value = '';
     copilotHistory.push({ role: 'user', text: cmd });
@@ -809,7 +898,6 @@
           ${segsHtml}
         </div>
 
-        <!-- CHAT CO-PILOT TINH CHỈNH TRỰC TIẾP -->
         <div style="margin-top:10px; background:#11192e; border:1px solid #3b2f6e; border-radius:10px; padding:9px;">
           <div style="font-size:11px; font-weight:800; color:#c4b5fd; margin-bottom:5px;">💬 CHAT CO-PILOT — Sửa từng cảnh không cần quét lại</div>
           <div id="ac-copilot-log" style="max-height:115px; overflow-y:auto; margin-bottom:6px;"></div>
@@ -838,9 +926,10 @@
           <canvas id="ac-pro-preview-canvas" style="max-width:100%; max-height:280px; border-radius:10px; background:#000; border:1px solid #334155;"></canvas>
         </div>
         <div style="display:flex; gap:6px; margin-top:10px; flex-wrap:wrap;">
-          <button class="acp-btn acp-btn-main" id="ac-btn-play-edl" style="flex:1;">▶️ Xem Thử</button>
-          <button class="acp-btn acp-btn-green" id="ac-btn-export-edl" style="flex:1;">⬇️ Render & Xuất Video</button>
-          <button class="acp-btn" id="ac-btn-goto-critic" style="background:#b45309;">🏆 Chấm Điểm & Đăng Bài</button>
+          <button class="acp-btn acp-btn-main" id="ac-btn-play-edl" style="flex:1; min-width:105px;">▶️ Xem Thử</button>
+          <button class="acp-btn" id="ac-btn-stop-edl" disabled style="background:#dc2626; opacity:0.45; cursor:not-allowed; padding:8px 12px;" title="Dừng phát xem thử ngay lập tức">⏹️ Dừng</button>
+          <button class="acp-btn acp-btn-green" id="ac-btn-export-edl" style="flex:1; min-width:135px;">⬇️ Render & Xuất Video</button>
+          <button class="acp-btn" id="ac-btn-goto-critic" style="background:#b45309; flex:1 1 100%;">🏆 Chấm Điểm & Đăng Bài</button>
         </div>
         <div id="ac-render-progress" style="font-size:12px; color:#fbbf24; margin-top:6px; text-align:center;"></div>
       </div>
@@ -858,8 +947,12 @@
     document.getElementById('ac-text-override').onchange = (e) => { currentMasterPlan.textStyle = e.target.value; archiveCurrentProjectToSync(); };
     document.getElementById('ac-ratio-override').onchange = (e) => { currentMasterPlan.aspectRatio = e.target.value; preparePreviewCanvas(); archiveCurrentProjectToSync(); };
     document.getElementById('ac-btn-play-edl').onclick = () => executeRenderPipeline(false);
+    document.getElementById('ac-btn-stop-edl').onclick = () => stopPreviewPipeline(false);
     document.getElementById('ac-btn-export-edl').onclick = () => executeRenderPipeline(true);
     document.getElementById('ac-btn-goto-critic').onclick = () => { switchDrawerTab('critic'); runViralCritic(false); };
+
+    updatePreviewControlButtons();
+    setTimeout(updatePreviewControlButtons, 150);
   }
 
   // ================= 7. BỘ VẼ CANVAS (SMART FOCAL TRACKING + 6 TEXT + STICKERS + CARDS) =================
@@ -1042,25 +1135,21 @@
     ctx.restore();
   }
 
-  // ================= 8. ĐỘNG CƠ RENDER ĐA CLIP + TRỘN ÂM ĐA KÊNH =================
+  // ================= 8. ĐỘNG CƠ RENDER ĐA CLIP + DỪNG TỨC THÌ KHÔNG XUNG ĐỘT =================
   async function executeRenderPipeline(exportFile = false) {
     if (!currentMasterPlan || !ensureClipsAvailable()) return;
 
-    // Nếu đang Xem Thử mà bấm Xuất Video (hoặc bấm lại Xem Thử), tự dừng Xem Thử để chạy mới ngay
-    if (isRendering) {
-      if (isExportingNow) return;
-      renderRunToken += 1;
-      cancelAnimationFrame(previewAnimId);
-      const waitStart = performance.now();
-      while (isRendering && performance.now() - waitStart < 700) {
-        await new Promise((r) => setTimeout(r, 35));
-      }
-      if (isRendering) return;
+    // Không cho chạy đè khi đang Render xuất file; nếu đang Xem Thử thì ngắt sạch ngay lập tức
+    if (isExportingNow) return;
+    if (isRendering || activeSessionHandles) {
+      stopPreviewPipeline(true);
+      await new Promise((r) => setTimeout(r, 30));
     }
 
     const myToken = ++renderRunToken;
     isRendering = true;
     isExportingNow = Boolean(exportFile);
+    updatePreviewControlButtons();
 
     const progEl = document.getElementById('ac-render-progress');
     const canvas = document.getElementById('ac-pro-preview-canvas');
@@ -1071,6 +1160,7 @@
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     const audioCtx = new AudioCtx();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
     const mixBus = audioCtx.createGain();
     mixBus.connect(audioCtx.destination);
     const destNode = exportFile ? audioCtx.createMediaStreamDestination() : null;
@@ -1087,6 +1177,9 @@
     if (bgmAudio) { bgmAudio.loop = true; bgmAudio.crossOrigin = 'anonymous'; }
     if (voiceAudio) voiceAudio.crossOrigin = 'anonymous';
 
+    const sessionHandles = { videoPool, bgmAudio, voiceAudio, audioCtx, resolvers: new Set() };
+    activeSessionHandles = sessionHandles;
+
     let mediaRecorder = null;
     const recordedChunks = [];
 
@@ -1096,7 +1189,13 @@
         if (myToken !== renderRunToken) break;
         const v = document.createElement('video');
         v.src = loadedClips[ci].url; v.crossOrigin = 'anonymous'; v.playsInline = true; v.muted = false;
-        await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error(`Lỗi nạp Clip #${ci + 1}`)); });
+        await new Promise((res, rej) => {
+          const onAbort = () => res();
+          sessionHandles.resolvers.add(onAbort);
+          v.onloadedmetadata = () => { sessionHandles.resolvers.delete(onAbort); res(); };
+          v.onerror = () => { sessionHandles.resolvers.delete(onAbort); rej(new Error(`Lỗi nạp Clip #${ci + 1}`)); };
+        });
+        if (myToken !== renderRunToken) break;
         try {
           const vSrc = audioCtx.createMediaElementSource(v);
           const vGain = audioCtx.createGain(); vGain.gain.value = origMute ? 0 : 1;
@@ -1105,19 +1204,21 @@
         videoPool.set(ci, v);
       }
 
-      if (bgmAudio) {
-        const bSrc = audioCtx.createMediaElementSource(bgmAudio);
-        const bGain = audioCtx.createGain(); bGain.gain.value = (voiceAudio && autoDuck) ? bgmVol * 0.35 : bgmVol;
-        bSrc.connect(bGain); bGain.connect(mixBus);
-      }
-      if (voiceAudio) {
-        const voSrc = audioCtx.createMediaElementSource(voiceAudio);
-        const voGain = audioCtx.createGain(); voGain.gain.value = 1.05;
-        voSrc.connect(voGain); voGain.connect(mixBus);
+      if (myToken === renderRunToken) {
+        if (bgmAudio) {
+          const bSrc = audioCtx.createMediaElementSource(bgmAudio);
+          const bGain = audioCtx.createGain(); bGain.gain.value = (voiceAudio && autoDuck) ? bgmVol * 0.35 : bgmVol;
+          bSrc.connect(bGain); bGain.connect(mixBus);
+        }
+        if (voiceAudio) {
+          const voSrc = audioCtx.createMediaElementSource(voiceAudio);
+          const voGain = audioCtx.createGain(); voGain.gain.value = 1.05;
+          voSrc.connect(voGain); voGain.connect(mixBus);
+        }
       }
 
       let chosenMime = 'video/webm'; let fileExt = 'webm';
-      if (exportFile) {
+      if (myToken === renderRunToken && exportFile) {
         const stream = canvas.captureStream(30);
         if (destNode) destNode.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
         const cands = [
@@ -1140,8 +1241,8 @@
         mediaRecorder.start(250);
       }
 
-      if (bgmAudio) await bgmAudio.play().catch(() => {});
-      if (voiceAudio) await voiceAudio.play().catch(() => {});
+      if (myToken === renderRunToken && bgmAudio) await bgmAudio.play().catch(() => {});
+      if (myToken === renderRunToken && voiceAudio) await voiceAudio.play().catch(() => {});
 
       const segs = currentMasterPlan.segments;
       const triggeredStickers = new Set();
@@ -1154,25 +1255,38 @@
         const v = videoPool.get(ci);
         if (!v) continue;
 
-        progEl.textContent = exportFile
-          ? `🎬 Đang Render cảnh ${i + 1}/${segs.length} (Clip #${ci + 1}): ${seg.label}...`
-          : `▶️ Phát thử cảnh ${i + 1}/${segs.length} (Clip #${ci + 1}): ${seg.label}`;
+        if (progEl) {
+          progEl.textContent = exportFile
+            ? `🎬 Đang Render cảnh ${i + 1}/${segs.length} (Clip #${ci + 1}): ${seg.label}...`
+            : `▶️ Phát thử cảnh ${i + 1}/${segs.length} (Clip #${ci + 1}): ${seg.label}`;
+        }
 
         v.playbackRate = seg.speed;
-        await safeSeekVideo(v, seg.startSec, 1200);
+        await safeSeekVideo(v, seg.startSec, 1200, sessionHandles);
         if (myToken !== renderRunToken) break;
 
         if (activeSkills.has('sfx_synth') && seg.sfx && seg.sfx !== 'none') triggerSFX(audioCtx, mixBus, seg.sfx, sfxVol);
 
         await v.play().catch(() => {});
+        if (myToken !== renderRunToken) { v.pause(); break; }
+
         const segStartWall = performance.now();
         const segOutDur = Math.max(0.25, (seg.endSec - seg.startSec) / seg.speed);
 
         await new Promise((resolveSeg) => {
+          let segDone = false;
+          const finishSeg = () => {
+            if (segDone) return;
+            segDone = true;
+            sessionHandles.resolvers.delete(finishSeg);
+            try { v.pause(); } catch (_) {}
+            if (myToken === renderRunToken) cancelAnimationFrame(previewAnimId);
+            resolveSeg();
+          };
+          sessionHandles.resolvers.add(finishSeg);
+
           function tick() {
-            if (myToken !== renderRunToken) {
-              v.pause(); cancelAnimationFrame(previewAnimId); resolveSeg(); return;
-            }
+            if (segDone || myToken !== renderRunToken) { finishSeg(); return; }
             const le = (performance.now() - segStartWall) / 1000;
             const curOut = elapsedOut + le;
             if (activeSkills.has('sfx_synth') && activeSkills.has('stickers')) {
@@ -1184,7 +1298,7 @@
             }
             drawVideoFrameV6(ctx, v, w, h, seg, Math.min(1, le / Math.max(0.1, segOutDur)), lut, curOut, currentMasterPlan);
             if (v.currentTime >= seg.endSec || v.ended || le >= segOutDur + 0.12) {
-              v.pause(); cancelAnimationFrame(previewAnimId); resolveSeg(); return;
+              finishSeg(); return;
             }
             previewAnimId = requestAnimationFrame(tick);
           }
@@ -1198,8 +1312,18 @@
         if (activeSkills.has('sfx_synth')) triggerSFX(audioCtx, mixBus, 'sparkle', sfxVol);
         const endStart = performance.now();
         await new Promise((resEnd) => {
+          let endDone = false;
+          const finishEnd = () => {
+            if (endDone) return;
+            endDone = true;
+            sessionHandles.resolvers.delete(finishEnd);
+            if (myToken === renderRunToken) cancelAnimationFrame(previewAnimId);
+            resEnd();
+          };
+          sessionHandles.resolvers.add(finishEnd);
+
           function tickEnd() {
-            if (myToken !== renderRunToken) { cancelAnimationFrame(previewAnimId); resEnd(); return; }
+            if (endDone || myToken !== renderRunToken) { finishEnd(); return; }
             const le = (performance.now() - endStart) / 1000;
             const prog = Math.min(1, le / endDur);
             ctx.save();
@@ -1211,7 +1335,7 @@
             ctx.fillText(currentMasterPlan.endCard.cta || 'Đặt Ngay Hôm Nay', 0, -22);
             if (currentMasterPlan.endCard.subCta) { ctx.font = `700 ${Math.round(w * 0.038)}px system-ui, sans-serif`; ctx.fillStyle = '#e2e8f0'; ctx.fillText(currentMasterPlan.endCard.subCta, 0, 42); }
             ctx.restore();
-            if (le >= endDur) { cancelAnimationFrame(previewAnimId); resEnd(); return; }
+            if (le >= endDur) { finishEnd(); return; }
             previewAnimId = requestAnimationFrame(tickEnd);
           }
           previewAnimId = requestAnimationFrame(tickEnd);
@@ -1231,21 +1355,28 @@
         const a = document.createElement('a'); a.href = dlUrl;
         a.download = `AutoCut-Pro-v6-${Date.now()}.${fileExt}`; document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(dlUrl), 15000);
-        progEl.innerHTML = `<span style="color:#4ade80;">✓ Đã xuất xong video thành phẩm (.${fileExt})!</span>`;
+        if (progEl) progEl.innerHTML = `<span style="color:#4ade80;">✓ Đã xuất xong video thành phẩm (.${fileExt})!</span>`;
       } else if (myToken === renderRunToken) {
-        progEl.innerHTML = `<span style="color:#4ade80;">✓ Phát thử xong! Bấm "Render & Xuất Video" để tải file về máy.</span>`;
+        if (progEl) progEl.innerHTML = `<span style="color:#4ade80;">✓ Phát thử xong! Bấm "Render & Xuất Video" để tải file về máy.</span>`;
       }
     } catch (err) {
-      if (myToken === renderRunToken) {
+      if (myToken === renderRunToken && progEl) {
         progEl.innerHTML = `<span style="color:#f87171;">⚠️ Lỗi Render: ${err.message}</span>`;
       }
     } finally {
-      videoPool.forEach((v) => v.pause());
-      if (bgmAudio) { bgmAudio.pause(); bgmAudio.currentTime = 0; }
-      if (voiceAudio) { voiceAudio.pause(); voiceAudio.currentTime = 0; }
+      videoPool.forEach((v) => { try { v.pause(); } catch (_) {} });
+      if (bgmAudio) { try { bgmAudio.pause(); bgmAudio.currentTime = 0; } catch (_) {} }
+      if (voiceAudio) { try { voiceAudio.pause(); voiceAudio.currentTime = 0; } catch (_) {} }
       audioCtx.close().catch(() => {});
-      isRendering = false;
-      isExportingNow = false;
+      sessionHandles.resolvers.clear();
+
+      // Chỉ cập nhật cờ toàn cục nếu đúng là phiên hiện tại (tránh luồng cũ ghi đè luồng Render mới)
+      if (activeSessionHandles === sessionHandles) activeSessionHandles = null;
+      if (myToken === renderRunToken) {
+        isRendering = false;
+        isExportingNow = false;
+        updatePreviewControlButtons();
+      }
     }
   }
 
@@ -1422,6 +1553,7 @@
     `).join('');
     box.querySelectorAll('[data-load-prj]').forEach((b) => {
       b.onclick = () => {
+        stopPreviewPipeline(true);
         const prj = list[Number(b.dataset.loadPrj)];
         if (!prj) return;
         currentMasterPlan = prj.plan;
@@ -1515,7 +1647,7 @@
     drawer.innerHTML = `
       <div class="acp-head">
         <div>
-          <div style="font-size:15px; font-weight:800; color:#fbbf24;">🚀 AUTOCUT AI PRO v6.0</div>
+          <div style="font-size:15px; font-weight:800; color:#fbbf24;">🚀 AUTOCUT AI PRO v6.1</div>
           <div id="ac-sync-badge" style="font-size:11px; color:#38bdf8;">☁️ Đang kết nối đồng bộ Cloud...</div>
         </div>
         <div style="display:flex; gap:6px;">
