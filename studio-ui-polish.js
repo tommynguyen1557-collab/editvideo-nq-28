@@ -1,10 +1,25 @@
 /**
- * AutoCut Studio AI — Add-on #12: Studio Glassmorphism UI & 4-Step Workflow Organizer
- * Làm đẹp đồng bộ toàn bộ giao diện ngăn kéo Pro v6 + 11 Add-on theo chuẩn CapCut Pro / Apple Glass.
+ * AutoCut Studio AI — Add-on #12 v1.1: Studio Glassmorphism UI & 4-Step Workflow Organizer
+ * Đã vá tương thích Node.prototype.insertBefore cho toàn bộ Add-on #1 - #11 (triệt tiêu lỗi NotFoundError).
  * CÁCH LY 100%: Không sửa auth.js, crm.html, editor.js, editor-ai-core.js, worker.js hay các add-on trước.
  */
 (function () {
   'use strict';
+
+  // Lớp bảo vệ & điều hướng insertBefore tự động khi các thẻ gốc đã được gom vào 4 khung bước
+  if (!window.__acSafeInsertBeforePatched) {
+    window.__acSafeInsertBeforePatched = true;
+    const origInsertBefore = Node.prototype.insertBefore;
+    Node.prototype.insertBefore = function (newNode, refNode) {
+      if (refNode && refNode.parentNode !== this) {
+        if (refNode.parentNode) {
+          return origInsertBefore.call(refNode.parentNode, newNode, refNode);
+        }
+        return this.appendChild(newNode);
+      }
+      return origInsertBefore.apply(this, arguments);
+    };
+  }
 
   const STEP_STORAGE_KEY = 'autocut_ui_active_step';
   let activeStep = localStorage.getItem(STEP_STORAGE_KEY) || 'step1';
@@ -16,7 +31,6 @@
     const style = document.createElement('style');
     style.id = 'acui-polish-style';
     style.textContent = `
-      /* 1. Khung ngăn kéo chính (Drawer) */
       #ac-pro-drawer {
         width: 540px !important;
         max-width: 96vw !important;
@@ -25,16 +39,12 @@
         box-shadow: -24px 0 64px rgba(0, 0, 0, 0.85) !important;
         font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif !important;
       }
-
-      /* Header ngăn kéo */
       #ac-pro-drawer .acp-head {
         padding: 14px 18px !important;
         background: rgba(15, 23, 42, 0.85) !important;
         backdrop-filter: blur(12px) !important;
         border-bottom: 1px solid rgba(148, 163, 184, 0.14) !important;
       }
-
-      /* Thanh Tab chính trên cùng */
       #ac-pro-drawer .acp-tabs {
         display: flex !important;
         gap: 4px !important;
@@ -62,8 +72,6 @@
         background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(14, 165, 233, 0.24)) !important;
         box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.45) !important;
       }
-
-      /* Vùng nội dung cuộn & Thanh cuộn mảnh hiện đại */
       #ac-pro-drawer .acp-body {
         padding: 12px 16px 24px !important;
         scrollbar-width: thin;
@@ -79,8 +87,6 @@
         background: rgba(100, 116, 139, 0.45);
         border-radius: 99px;
       }
-
-      /* Thanh điều hướng 4 bước gọn gàng trong Tab 1 */
       #acui-step-bar {
         display: grid;
         grid-template-columns: repeat(5, 1fr);
@@ -117,8 +123,6 @@
         color: #ffffff;
         box-shadow: 0 3px 10px rgba(79, 70, 229, 0.4);
       }
-
-      /* Đồng bộ toàn bộ thẻ chức năng (.acp-sec & 11 Add-on cards) */
       #ac-pro-drawer .acp-sec,
       #acpb-card, #acpg-card, #acbg-quick-card, #acsz-card,
       #acrr-card, #acmd-card, #accb-card, #acsfx-pro-sec {
@@ -129,8 +133,6 @@
         margin-bottom: 11px !important;
         box-shadow: 0 6px 22px rgba(0, 0, 0, 0.28) !important;
       }
-
-      /* Thanh nhấn màu tinh tế bên trái mỗi nhóm chức năng */
       #acpb-card       { border-left: 3px solid #f59e0b !important; }
       #acbg-quick-card { border-left: 3px solid #ec4899 !important; }
       #acrr-card       { border-left: 3px solid #f43f5e !important; }
@@ -139,8 +141,6 @@
       #acpg-card       { border-left: 3px solid #eab308 !important; }
       #acsz-card       { border-left: 3px solid #10b981 !important; }
       #acsfx-pro-sec   { border-left: 3px solid #38bdf8 !important; }
-
-      /* Khung hạn mức 300MB/2GB lồng gọn bên trong thẻ Clip thô */
       #aclm-card {
         background: rgba(8, 13, 25, 0.78) !important;
         border: 1px solid rgba(56, 189, 248, 0.22) !important;
@@ -148,8 +148,6 @@
         padding: 10px !important;
         margin-top: 9px !important;
       }
-
-      /* Hộp thả Clip thô sang trọng */
       #ac-pro-drawer .acp-drop {
         border: 1.5px dashed rgba(99, 102, 241, 0.55) !important;
         background: rgba(9, 14, 28, 0.72) !important;
@@ -161,8 +159,6 @@
         border-color: #38bdf8 !important;
         background: rgba(14, 165, 233, 0.08) !important;
       }
-
-      /* Ô nhập liệu, Select, Textarea đồng bộ */
       #ac-pro-drawer .acp-inp,
       #ac-pro-drawer .acp-sel,
       #ac-pro-drawer .acp-ta {
@@ -180,8 +176,6 @@
         border-color: #38bdf8 !important;
         box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2) !important;
       }
-
-      /* Nút bấm mượt, bo góc chuẩn */
       #ac-pro-drawer .acp-btn {
         border-radius: 9px !important;
         font-weight: 700 !important;
@@ -193,8 +187,6 @@
       #ac-pro-drawer .acp-btn:active {
         transform: scale(0.98) !important;
       }
-
-      /* Chip 13 Pro Skills gọn gàng */
       #ac-pro-drawer .acp-skill {
         border-radius: 8px !important;
         padding: 5px 9px !important;
@@ -208,8 +200,6 @@
         border-color: rgba(129, 140, 248, 0.65) !important;
         color: #ffffff !important;
       }
-
-      /* Thanh công cụ nổi góc dưới bên trái (Gộp Pro FAB + Nút bật/tắt Xem Thử) */
       #acui-floating-dock {
         position: fixed;
         left: 16px;
@@ -235,8 +225,6 @@
         padding: 9px 15px !important;
         font-size: 12.5px !important;
       }
-
-      /* Làm đẹp Bảng Mẫu Xem Thử ở chính giữa màn hình */
       #accb-center-stage {
         border: 1px solid rgba(56, 189, 248, 0.45) !important;
         border-radius: 18px !important;
@@ -258,14 +246,9 @@
       document.body.appendChild(dock);
     }
 
-    if (fab.parentElement !== dock) {
-      dock.prepend(fab);
-    }
-
+    if (fab.parentElement !== dock) dock.prepend(fab);
     const stageToggle = document.getElementById('accb-floating-toggle');
-    if (stageToggle && stageToggle.parentElement !== dock) {
-      dock.appendChild(stageToggle);
-    }
+    if (stageToggle && stageToggle.parentElement !== dock) dock.appendChild(stageToggle);
   }
 
   // ================= 3. SẮP XẾP TAB 1 THÀNH 4 BƯỚC DỰNG PHIM TRỰC QUAN =================
@@ -277,8 +260,7 @@
       b.classList.toggle('active', b.getAttribute('data-step') === stepId);
     });
 
-    const panes = ['step1', 'step2', 'step3', 'step4'];
-    panes.forEach((p) => {
+    ['step1', 'step2', 'step3', 'step4'].forEach((p) => {
       const el = document.getElementById('acui-pane-' + p);
       if (!el) return;
       el.style.display = (stepId === 'all' || stepId === p) ? 'block' : 'none';
@@ -289,7 +271,6 @@
     const tabAuto = document.getElementById('ac-tab-auto');
     if (!tabAuto) return false;
 
-    // 1. Tạo thanh điều hướng 4 bước + 4 vùng chứa nếu chưa có
     if (!document.getElementById('acui-step-bar')) {
       const bar = document.createElement('div');
       bar.id = 'acui-step-bar';
@@ -320,48 +301,37 @@
     if (!p1 || !p2 || !p3 || !p4) return false;
 
     const moveIfFound = (el, targetPane) => {
-      if (el && el.parentElement !== targetPane) {
-        targetPane.appendChild(el);
-      }
+      if (el && el.parentElement !== targetPane) targetPane.appendChild(el);
     };
 
-    // Tìm các khối gốc của v6 thông qua phần tử định danh bên trong
     const behaviorSec = document.getElementById('ac-behavior-summary')?.closest('.acp-sec');
     const clipSec = document.getElementById('ac-raw-drop')?.closest('.acp-sec');
     const modeSec = document.getElementById('ac-reasoning-mode')?.closest('.acp-sec');
     const skillsSec = document.getElementById('ac-skills-wrap')?.closest('.acp-sec');
     const actionSec = document.getElementById('ac-auto-hint')?.closest('.acp-sec');
 
-    // Bước 1: Nguồn Clip, Ngành Hàng & Thương Hiệu
     moveIfFound(behaviorSec, p1);
     moveIfFound(clipSec, p1);
     moveIfFound(document.getElementById('acpb-card'), p1);
     moveIfFound(document.getElementById('acbg-quick-card'), p1);
 
-    // Bước 2: Lọc Câu Lặp, Timeline Cắt & Cấu Hình Skills
     moveIfFound(document.getElementById('acrr-card'), p2);
     moveIfFound(modeSec, p2);
     moveIfFound(skillsSec, p2);
 
-    // Bước 3: Claude Motion Graphics v2 & Phụ Đề Karaoke / B-Roll
     moveIfFound(document.getElementById('acmd-card'), p3);
     moveIfFound(document.getElementById('accb-card'), p3);
 
-    // Bước 4: Policy Guard, Safe-Zone & Nút Xuất / Kết Quả
     moveIfFound(document.getElementById('acpg-card'), p4);
     moveIfFound(document.getElementById('acsz-card'), p4);
     moveIfFound(actionSec, p4);
 
-    // Gom gọn banner hành vi thành 1 dòng thanh mảnh
-    if (behaviorSec) {
-      behaviorSec.style.padding = '8px 12px';
-    }
+    if (behaviorSec) behaviorSec.style.padding = '8px 12px';
 
     setActiveStep(activeStep);
     return true;
   }
 
-  // Tự động chuyển sang Bước 4 khi có kết quả dựng mới xuất hiện trong #ac-auto-result
   function watchResultAutoSwitch() {
     const autoResult = document.getElementById('ac-auto-result');
     if (!autoResult || autoResult.__acuiWatched) return;
@@ -370,10 +340,8 @@
 
     const obs = new MutationObserver(() => {
       const curCount = autoResult.children.length;
-      if (curCount > 0 && curCount !== lastResultChildCount) {
-        if (activeStep !== 'all' && activeStep !== 'step4') {
-          setActiveStep('step4');
-        }
+      if (curCount > 0 && curCount !== lastResultChildCount && activeStep !== 'all' && activeStep !== 'step4') {
+        setActiveStep('step4');
       }
       lastResultChildCount = curCount;
     });
@@ -383,11 +351,9 @@
   function runPolishPass() {
     injectStudioThemeCSS();
     organizeFloatingDock();
-    const ok = organizeAutoTabIntoSteps();
-    if (ok) watchResultAutoSwitch();
+    if (organizeAutoTabIntoSteps()) watchResultAutoSwitch();
   }
 
-  // Chạy liên tục trong 12 giây đầu để đón cả các Add-on nạp chậm phía sau
   let ticks = 0;
   const polisher = setInterval(() => {
     ticks += 1;
@@ -395,9 +361,6 @@
     if (ticks > 48) clearInterval(polisher);
   }, 250);
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', runPolishPass);
-  } else {
-    runPolishPass();
-  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', runPolishPass);
+  else runPolishPass();
 })();
