@@ -1,7 +1,10 @@
 /**
- * AutoCut Studio AI — Add-on #11 v2.0: Toggleable Center-Screen Video Stage + Karaoke Word Captions + Free CC0 B-Roll + Watchdog
- * Plugin cắm rời độc lập: Không sửa auth.js, crm.html, editor.js, editor-ai-core.js, worker.js hay 10 add-on trước.
- * Đồng bộ nhánh riêng: autocut_saas/studio_addons/v7_captions_broll
+ * AutoCut Studio AI — Add-on #11 v2.1: Anti-Freeze Render Rescue + Toggleable Center Stage + Karaoke Captions + Free B-Roll
+ * Nâng cấp v2.1:
+ *  - Tự đánh thức AudioContext bị Chrome treo (nguyên nhân chính gây đứng khung hình khi Render)
+ *  - Giới hạn chờ an toàn 2.5s cho video.play() ẩn (triệt tiêu treo vĩnh viễn giữa các cảnh)
+ *  - Watchdog thông minh 12s theo dõi cả video lẫn EndCard, tách thanh cảnh báo riêng tự ẩn khi chạy lại
+ * CÁCH LY 100%: Không sửa auth.js, crm.html, editor.js, editor-ai-core.js, worker.js hay các add-on khác.
  */
 (function () {
   'use strict';
@@ -142,7 +145,41 @@
     } catch (_) {}
   }
 
-  // ================= 1. SÂN KHẤU XEM THỬ CHÍNH GIỮA MÀN HÌNH CÓ NÚT ĐÓNG / MỞ / THU GỌN =================
+  // ================= 0. BỘ GIẢI CỨU CHỐNG ĐỨNG KHUNG HÌNH (AUDIO RESUME + SAFE PLAY) =================
+  function installAntiFreezeRescue() {
+    if (window.__acAntiFreezeInstalled) return;
+    window.__acAntiFreezeInstalled = true;
+
+    // 1. Tự đánh thức AudioContext khi bị trình duyệt treo ở trạng thái suspended
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx && AudioCtx.prototype && !AudioCtx.prototype.__acAutoResumePatched) {
+      AudioCtx.prototype.__acAutoResumePatched = true;
+      const origCreateMES = AudioCtx.prototype.createMediaElementSource;
+      AudioCtx.prototype.createMediaElementSource = function () {
+        if (this.state === 'suspended') this.resume().catch(() => {});
+        return origCreateMES.apply(this, arguments);
+      };
+    }
+
+    // 2. Giới hạn chờ 2.5s cho video ẩn khi Render/Xem thử để không bao giờ treo vô hạn ở lệnh play()
+    if (typeof HTMLMediaElement !== 'undefined' && !HTMLMediaElement.prototype.__acSafePlayPatched) {
+      HTMLMediaElement.prototype.__acSafePlayPatched = true;
+      const origPlay = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        const p = origPlay.apply(this, arguments);
+        if (!p || typeof p.then !== 'function') return p;
+        if (this.tagName === 'VIDEO' && !this.controls) {
+          return Promise.race([
+            p.catch(() => {}),
+            new Promise((resolve) => setTimeout(resolve, 2500))
+          ]);
+        }
+        return p;
+      };
+    }
+  }
+
+  // ================= 1. SÂN KHẤU XEM THỬ CHÍNH GIỮA MÀN HÌNH =================
   function updateToggleControlsUI() {
     const isOpen = Boolean(state.centerStage);
     const chk = document.getElementById('accb-stage-chk');
@@ -151,9 +188,7 @@
     const fabToggle = document.getElementById('accb-floating-toggle');
     if (fabToggle) {
       fabToggle.textContent = isOpen ? '🎬 Xem Thử: BẬT' : '🎬 Xem Thử: TẮT';
-      fabToggle.style.background = isOpen
-        ? 'linear-gradient(135deg, #0284c7, #10b981)'
-        : '#1e293b';
+      fabToggle.style.background = isOpen ? 'linear-gradient(135deg, #0284c7, #10b981)' : '#1e293b';
       fabToggle.style.borderColor = isOpen ? '#6ee7b7' : '#475569';
       fabToggle.style.color = isOpen ? '#ffffff' : '#cbd5e1';
     }
@@ -174,7 +209,7 @@
 
   function repositionFloatingAndStage() {
     const fabToggle = document.getElementById('accb-floating-toggle');
-    if (fabToggle) {
+    if (fabToggle && fabToggle.parentElement === document.body) {
       if (window.innerWidth <= 640) {
         fabToggle.style.left = '16px';
         fabToggle.style.bottom = '64px';
@@ -189,8 +224,8 @@
     const drawer = document.getElementById('ac-pro-drawer');
     const drawerOpen = drawer && drawer.classList.contains('open') && window.innerWidth > 920;
     if (drawerOpen) {
-      stage.style.left = 'calc((100vw - 510px) / 2)';
-      stage.style.maxWidth = 'calc(100vw - 540px)';
+      stage.style.left = 'calc((100vw - 540px) / 2)';
+      stage.style.maxWidth = 'calc(100vw - 570px)';
     } else {
       stage.style.left = '50%';
       stage.style.maxWidth = '94vw';
@@ -233,6 +268,7 @@
           </div>
         </div>
         <div id="accb-stage-status" style="font-size:11.5px; color:#fbbf24; margin-top:7px; text-align:center; min-height:16px;"></div>
+        <div id="accb-stage-watchdog" style="display:none; margin-top:5px; padding:6px 10px; border-radius:8px; background:rgba(120,53,15,0.45); border:1px solid #f59e0b; font-size:11px; color:#fde68a; text-align:center; max-width:380px;"></div>
         <div style="width:100%; display:flex; gap:7px; margin-top:7px; flex-wrap:wrap; justify-content:center;">
           <button type="button" id="accb-st-play" style="border:none; border-radius:8px; padding:8px 14px; font-size:12px; font-weight:800; cursor:pointer; color:#fff; background:linear-gradient(135deg,#6366f1,#8b5cf6);">▶️ Xem Thử</button>
           <button type="button" id="accb-st-export" style="border:none; border-radius:8px; padding:8px 14px; font-size:12px; font-weight:800; cursor:pointer; color:#052e16; background:#10b981;">⬇️ Render & Xuất Video</button>
@@ -257,9 +293,7 @@
 
     window.addEventListener('resize', repositionFloatingAndStage);
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && state.centerStage) {
-        setCenterStageOpen(false, true);
-      }
+      if (e.key === 'Escape' && state.centerStage) setCenterStageOpen(false, true);
     });
     document.addEventListener('click', (e) => {
       if (e.target && e.target.closest && e.target.closest('#ac-pro-fab, #ac-pro-close')) {
@@ -570,7 +604,7 @@
     ctx.restore();
   }
 
-  // ================= 3. HOOK CANVAS 30FPS + BỘ CHỐNG TREO RENDER (WATCHDOG) =================
+  // ================= 3. WATCHDOG THÔNG MINH KHÔNG GHI ĐÈ TIẾN TRÌNH =================
   function computeExactOutputTime(videoEl) {
     const plan = activePlanRef || loadLatestPlanFromCache();
     if (!plan || !Array.isArray(plan.segments) || !plan.segments.length) return videoEl ? (videoEl.currentTime || 0) : 0;
@@ -585,19 +619,53 @@
     return prevDur + local;
   }
 
+  function setWatchdogBanner(show, msgHtml = '') {
+    let drawerBar = document.getElementById('accb-drawer-watchdog');
+    const progEl = document.getElementById('ac-render-progress');
+    if (progEl && !drawerBar) {
+      drawerBar = document.createElement('div');
+      drawerBar.id = 'accb-drawer-watchdog';
+      drawerBar.style.cssText = 'display:none; margin-top:6px; padding:7px 9px; border-radius:8px; background:rgba(120,53,15,0.42); border:1px solid #f59e0b; font-size:11px; color:#fde68a; text-align:center; line-height:1.4;';
+      progEl.insertAdjacentElement('afterend', drawerBar);
+    }
+    const stageBar = document.getElementById('accb-stage-watchdog');
+
+    [drawerBar, stageBar].forEach((bar) => {
+      if (!bar) return;
+      if (show) {
+        bar.innerHTML = msgHtml;
+        bar.style.display = 'block';
+      } else {
+        bar.style.display = 'none';
+      }
+    });
+  }
+
   function startRenderWatchdog() {
     clearInterval(watchdogTimer);
+    setWatchdogBanner(false);
     lastFrameDrawnAt = performance.now();
+
     watchdogTimer = setInterval(() => {
       const progEl = document.getElementById('ac-render-progress');
       const txt = progEl ? (progEl.textContent || '') : '';
-      const isActive = txt.includes('Đang Render') || txt.includes('Phát thử');
-      if (!isActive) { clearInterval(watchdogTimer); return; }
-      if (performance.now() - lastFrameDrawnAt > 5500) {
-        const warnMsg = '⚠️ Tiến trình đang tạm dừng (do thu nhỏ tab trình duyệt hoặc đứng khung hình). Hãy giữ tab hiển thị trên màn hình!';
-        if (progEl && !progEl.textContent.includes('tạm dừng')) progEl.textContent = warnMsg;
-        const stMirror = document.getElementById('accb-stage-status');
-        if (stMirror) stMirror.textContent = warnMsg;
+      const isFinished = txt.includes('✓') || txt.includes('Lỗi Render');
+      const isActive = !isFinished && (txt.includes('Đang Render') || txt.includes('Phát thử'));
+
+      if (!isActive) {
+        setWatchdogBanner(false);
+        clearInterval(watchdogTimer);
+        return;
+      }
+
+      const idleMs = performance.now() - lastFrameDrawnAt;
+      if (idleMs < 3000) {
+        setWatchdogBanner(false);
+      } else if (idleMs > 12000) {
+        const hiddenNote = document.hidden
+          ? 'Tab trình duyệt đang bị ẩn/thu nhỏ — hãy giữ tab này hiển thị trên màn hình.'
+          : 'Khung hình đang chậm giải mã (video nặng hoặc chuẩn codec HEVC). Giữ nguyên tab hoặc bấm F5 tải lại nếu đứng quá 30 giây.';
+        setWatchdogBanner(true, `⚠️ <b>Chậm khung hình:</b> ${hiddenNote}`);
       }
     }, 1500);
   }
@@ -610,10 +678,17 @@
     const origSave = proto.save;
     const origRestore = proto.restore;
     const origDrawImage = proto.drawImage;
+    const origFillRect = proto.fillRect;
 
     proto.save = function () {
       if (this.canvas && this.canvas.id === 'ac-pro-preview-canvas') this.__cbDepth = (this.__cbDepth || 0) + 1;
       return origSave.apply(this, arguments);
+    };
+    proto.fillRect = function () {
+      if (this.canvas && this.canvas.id === 'ac-pro-preview-canvas') {
+        lastFrameDrawnAt = performance.now();
+      }
+      return origFillRect.apply(this, arguments);
     };
     proto.drawImage = function (img) {
       if (this.canvas && this.canvas.id === 'ac-pro-preview-canvas' && img && img.tagName === 'VIDEO') {
@@ -833,7 +908,7 @@
     card.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
         <span style="font-size:11px; font-weight:800; color:#c4b5fd; text-transform:uppercase;">🎤 Phụ Đề Karaoke Từng Từ & Ảnh B-Roll</span>
-        <span style="font-size:9.5px; color:#4ade80; font-weight:700;">Add-on #11</span>
+        <span style="font-size:9.5px; color:#4ade80; font-weight:700;">v2.1 Anti-Freeze</span>
       </div>
 
       <label style="display:flex; align-items:center; gap:6px; font-size:11px; color:#38bdf8; font-weight:700; cursor:pointer; margin-bottom:5px;">
@@ -935,6 +1010,7 @@
           if (m) currentSegIndex = Math.max(0, parseInt(m[1], 10) - 1);
           const mirror = document.getElementById('accb-stage-status');
           if (mirror) mirror.innerHTML = progEl.innerHTML;
+          if (txt.includes('✓') || txt.includes('Lỗi Render')) setWatchdogBanner(false);
         });
         progressObs.observe(progEl, { childList: true, characterData: true, subtree: true });
       }
@@ -946,6 +1022,7 @@
     return true;
   }
 
+  installAntiFreezeRescue();
   installCanvasAndFetchHooks();
 
   let tries = 0;
