@@ -1,17 +1,17 @@
 /**
- * AutoCut Studio AI — Add-on #13: Turbo Parallel Engine & Pre-Transcribe Cache
- * Tăng tốc 4x–6x toàn bộ quá trình khởi chạy, tách tiếng, bóc băng và lọc câu lặp:
- *  1. Downsample trực tiếp 10kHz mono WAV bằng TypedArray (< 40ms, bỏ chờ OfflineAudioContext)
- *  2. Bóc băng ngầm song song (Parallel Promise.all) ngay khi người dùng vừa chọn video
- *  3. Bộ nhớ đệm dùng chung (0ms Cache Hit) giữa Lọc Câu Lặp, Motion Graphics & Bóc Băng
+ * AutoCut Studio AI — Add-on #13 v1.1: Turbo Engine + HTTP/2 Anti-Drop & Auto-Retry
+ * Tối ưu chống lỗi net::ERR_HTTP2_PROTOCOL_ERROR / ERR_HTTP2_PING_FAILED:
+ *  1. Nén gói thoại 8kHz – 75s/khúc (~1.2MB/khúc, nhẹ hơn 3 lần, không làm nghẽn luồng HTTP/2)
+ *  2. Giới hạn tối đa 2 luồng gửi song song thay vì bắn dồn toàn bộ cùng lúc
+ *  3. Tự động thử lại tối đa 2 lần (Auto-Retry) khi đứt mạng hoặc gặp lỗi 502/503/504
  * CÁCH LY 100%: Không sửa auth.js, crm.html, editor.js, editor-ai-core.js hay 12 add-on trước.
  */
 (function () {
   'use strict';
 
   const PROXY_URL = 'https://autocut-ai-proxy.tommynguyen1557.workers.dev';
-  const AUDIO_SIG_CACHE = new Map(); // fingerprint(base64) -> Promise<responseJson>
-  const FILE_SIG_CACHE = new Map();  // fileKey -> Promise<{ durationSec, subtitles }>
+  const AUDIO_SIG_CACHE = new Map();
+  const FILE_SIG_CACHE = new Map();
 
   window.__acTurboCache = {
     audioMap: AUDIO_SIG_CACHE,
@@ -54,9 +54,46 @@
     return new Uint8Array(buf);
   }
 
-  // Tách tiếng siêu tốc 10kHz trực tiếp bằng TypedArray (< 40ms cho video 5 phút)
-  async function fastExtractParallelChunks(file, chunkSec = 140) {
-    const targetRate = 10000;
+  // Chạy tối đa `limit` tác vụ song song để tránh nghẽn luồng HTTP/2
+  async function runWithConcurrency(items, limit, workerFn) {
+    const results = new Array(items.length);
+    let nextIdx = 0;
+    async function runner() {
+      while (nextIdx < items.length) {
+        const idx = nextIdx++;
+        results[idx] = await workerFn(items[idx], idx);
+      }
+    }
+    const workers = Array.from({ length: Math.min(limit, items.length) }, () => runner());
+    await Promise.all(workers);
+    return results;
+  }
+
+  // Tự động thử lại khi gặp lỗi đứt luồng HTTP/2 hoặc lỗi cổng tạm thời (502/503/504)
+  async function fetchWithRetry(fetchFn, input, init, maxRetries = 2) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const res = await fetchFn(input, init);
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxRetries) {
+          await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+          continue;
+        }
+        return res;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxRetries) {
+          await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+          continue;
+        }
+      }
+    }
+    throw lastErr || new Error('Đứt kết nối mạng tới máy chủ AI');
+  }
+
+  // Tách tiếng chuẩn thoại 8kHz – 75s/khúc (~1.2MB/khúc, tải lên ổn định không nghẽn HTTP/2)
+  async function fastExtractParallelChunks(file, chunkSec = 75) {
+    const targetRate = 8000;
     const rawBuf = await file.arrayBuffer();
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     const ctx = new AudioCtx();
@@ -105,7 +142,6 @@
     badge.style.color = color;
   }
 
-  // Bóc băng ngầm song song toàn bộ khúc ngay khi người dùng vừa nạp video (< 160MB)
   function preTranscribeVideoFile(file) {
     if (!file || file.size > 165 * 1024 * 1024) return null;
     const key = fileKey(file);
@@ -113,12 +149,13 @@
 
     const job = (async () => {
       const t0 = performance.now();
-      updateTurboBadge(`⚡ Turbo: Đang tách tiếng & bóc băng ngầm "${file.name.slice(0, 18)}"...`, '#38bdf8');
-      const { durationSec, chunks } = await fastExtractParallelChunks(file, 140);
+      updateTurboBadge(`⚡ Turbo: Đang tách tiếng nhẹ 8kHz "${file.name.slice(0, 18)}"...`, '#38bdf8');
+      const { durationSec, chunks } = await fastExtractParallelChunks(file, 75);
       const proxy = (window.AutoCutAuth && window.AutoCutAuth.getAIConfig().proxyUrl) || PROXY_URL;
 
-      // Chạy song song tối đa 3 khúc cùng lúc
-      const results = await Promise.all(chunks.map(async (ch) => {
+      // Chỉ gửi tối đa 2 khúc song song để giữ luồng HTTP/2 ổn định
+      const results = await runWithConcurrency(chunks, 2, async (ch, idx) => {
+        updateTurboBadge(`⚡ Turbo: Đang bóc băng đoạn ${idx + 1}/${chunks.length}...`, '#38bdf8');
         const res = await fetch(proxy, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -136,7 +173,7 @@
           startSec: Number((ch.offsetSec + (Number(s.startSec) || 0)).toFixed(2)),
           endSec: Number(Math.min(durationSec, ch.offsetSec + (Number(s.endSec) || 1.5)).toFixed(2))
         }));
-      }));
+      });
 
       const mergedSubs = results.flat();
       const sec = ((performance.now() - t0) / 1000).toFixed(1);
@@ -152,21 +189,21 @@
     return job;
   }
 
-  // ================= 1. BỘ ĐỆM FETCH & NÉN KHUNG HÌNH NHANH =================
   function installTurboFetchInterceptor() {
     if (window.__acTurboFetchInstalled) return;
     window.__acTurboFetchInstalled = true;
 
     const prevFetch = window.fetch.bind(window);
     window.fetch = async function (input, init) {
-      try {
-        const url = typeof input === 'string' ? input : (input && input.url) || '';
-        const isProxyPost = url.includes('autocut-ai-proxy') && init && String(init.method || 'GET').toUpperCase() === 'POST' && typeof init.body === 'string';
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const isProxy = url.includes('autocut-ai-proxy');
+      const isFirebase = url.includes('firebasedatabase.app');
 
+      try {
+        const isProxyPost = isProxy && init && String(init.method || 'GET').toUpperCase() === 'POST' && typeof init.body === 'string';
         if (isProxyPost) {
           const payload = JSON.parse(init.body);
 
-          // 1. Trả ngay lập tức (0ms) nếu đoạn âm thanh này đã được bóc băng trước đó
           if (payload && payload.action === 'transcribe' && payload.audioBase64) {
             const fp = audioFingerprint(payload.audioBase64);
             if (AUDIO_SIG_CACHE.has(fp)) {
@@ -179,33 +216,25 @@
               }
             }
 
-            const reqPromise = prevFetch(input, init).then(async (r) => {
-              const clone = r.clone();
-              const json = await clone.json().catch(() => null);
-              if (r.ok && json && json.ok) return json;
-              AUDIO_SIG_CACHE.delete(fp);
-              return null;
-            }).catch(() => {
-              AUDIO_SIG_CACHE.delete(fp);
-              return null;
-            });
-
-            AUDIO_SIG_CACHE.set(fp, reqPromise);
-            const data = await reqPromise;
-            if (data) {
-              return new Response(JSON.stringify(data), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json; charset=utf-8' }
-              });
+            const netRes = await fetchWithRetry(prevFetch, input, init, 2);
+            const json = await netRes.clone().json().catch(() => null);
+            if (netRes.ok && json && json.ok) {
+              AUDIO_SIG_CACHE.set(fp, Promise.resolve(json));
             }
+            return netRes;
           }
 
-          // 2. Nén gọn payload ảnh trước khi gửi AI để giảm độ trễ mạng
           if (payload && Array.isArray(payload.rawFrames) && payload.rawFrames.length > 5) {
             payload.rawFrames = payload.rawFrames.slice(0, 5);
             if (Array.isArray(payload.frameMeta)) payload.frameMeta = payload.frameMeta.slice(0, 5);
-            return prevFetch(input, { ...init, body: JSON.stringify(payload) });
+            return fetchWithRetry(prevFetch, input, { ...init, body: JSON.stringify(payload) }, 2);
           }
+
+          return fetchWithRetry(prevFetch, input, init, 2);
+        }
+
+        if (isProxy || isFirebase) {
+          return fetchWithRetry(prevFetch, input, init, 1);
         }
       } catch (_) {}
 
@@ -213,7 +242,6 @@
     };
   }
 
-  // ================= 2. KÍCH HOẠT CHẠY NGẦM NGAY KHI NẠP VIDEO =================
   function installAutoPreprocessListener() {
     if (window.__acTurboInputInstalled) return;
     window.__acTurboInputInstalled = true;
@@ -223,9 +251,7 @@
       if (!t || t.type !== 'file') return;
       if (t.id === 'ac-raw-input' || t.id === 'rawVideoInput') {
         const first = t.files && t.files[0];
-        if (first) {
-          setTimeout(() => preTranscribeVideoFile(first), 150);
-        }
+        if (first) setTimeout(() => preTranscribeVideoFile(first), 200);
       }
     }, true);
   }
