@@ -1,5 +1,9 @@
 /**
- * AutoCut Studio AI v6.1 — Core Engine (Nút Dừng Xem Thử Tức Thì & Chống Xung Đột Render Tuyệt Đối)
+ * AutoCut Studio AI v6.2 — Core Engine (Smooth Talking-Head Transitions + Zero-Overlap Layout + Instant Stop)
+ * Nâng cấp Phần 1:
+ *  - Bỏ màn hình đen ở 00:00, làm mượt toàn bộ chuyển cảnh (không còn chớp đen/chớp cam gắt giữa mạch nói)
+ *  - Tách biệt hoàn toàn Lower-Third (76%) khỏi vùng phụ đề Karaoke (62%), bỏ Title Card chữ mẫu che mở đầu
+ *  - Giữ nguyên nút Dừng Xem Thử tức thì & khóa chống xung đột Render tuyệt đối
  * CÁCH LY 100%: Không chạm auth.js, crm.html, autocut_saas/users hay autocut_crm_isolated.
  */
 (function () {
@@ -20,13 +24,13 @@
 
   const LUT_PRESETS = {
     silver_platinum: { name: 'Bạc Xi Bạch Kim (Khử ám vàng)', filter: 'brightness(106%) contrast(112%) saturate(88%) hue-rotate(4deg)', vignette: 0.14 },
-    cinematic_teal:  { name: 'Điện Ảnh Teal & Orange',        filter: 'brightness(98%) contrast(115%) saturate(112%) sepia(10%)', vignette: 0.30 },
-    tiktok_commerce: { name: 'Thương Mại TikTok Sắc Nét',     filter: 'brightness(104%) contrast(110%) saturate(118%)', vignette: 0.12 },
-    clean_studio:    { name: 'Studio Sáng Mịn (Mỹ Phẩm)',     filter: 'brightness(108%) contrast(103%) saturate(102%)', vignette: 0.08 },
-    luxury_contrast: { name: 'Luxury Tương Phản Cao',         filter: 'brightness(96%) contrast(122%) saturate(95%)', vignette: 0.34 },
-    warm_vlog:       { name: 'Vlog Điện Ảnh Ấm Áp',           filter: 'brightness(102%) contrast(106%) saturate(108%) sepia(14%)', vignette: 0.22 },
-    food_rich:       { name: 'Ẩm Thực Rực Rỡ Ngon Mắt',       filter: 'brightness(105%) contrast(112%) saturate(128%)', vignette: 0.16 },
-    natural_crisp:   { name: 'Tự Nhiên Siêu Nét',             filter: 'brightness(102%) contrast(106%) saturate(104%)', vignette: 0.10 }
+    cinematic_teal:  { name: 'Điện Ảnh Teal & Orange',        filter: 'brightness(98%) contrast(115%) saturate(112%) sepia(10%)', vignette: 0.24 },
+    tiktok_commerce: { name: 'Thương Mại TikTok Sắc Nét',     filter: 'brightness(104%) contrast(110%) saturate(118%)', vignette: 0.10 },
+    clean_studio:    { name: 'Studio Sáng Mịn (Mỹ Phẩm)',     filter: 'brightness(108%) contrast(103%) saturate(102%)', vignette: 0.06 },
+    luxury_contrast: { name: 'Luxury Tương Phản Cao',         filter: 'brightness(96%) contrast(122%) saturate(95%)', vignette: 0.26 },
+    warm_vlog:       { name: 'Vlog Điện Ảnh Ấm Áp',           filter: 'brightness(102%) contrast(106%) saturate(108%) sepia(14%)', vignette: 0.18 },
+    food_rich:       { name: 'Ẩm Thực Rực Rỡ Ngon Mắt',       filter: 'brightness(105%) contrast(112%) saturate(128%)', vignette: 0.14 },
+    natural_crisp:   { name: 'Tự Nhiên Siêu Nét',             filter: 'brightness(102%) contrast(106%) saturate(104%)', vignette: 0.08 }
   };
 
   const TEXT_STYLES = [
@@ -45,7 +49,7 @@
     { id: 'smart_focal',   name: '🎯 Khóa Tiêu Điểm (x,y)' },
     { id: 'beat_sync',     name: '🥁 Bắt Nhịp Nhạc Thật' },
     { id: 'remotion_ease', name: '🌊 Easing Mượt Remotion' },
-    { id: 'fx_trans',      name: '⚡ 6 Hiệu Ứng Chuyển Cảnh' },
+    { id: 'fx_trans',      name: '⚡ Chuyển Cảnh Mượt' },
     { id: 'film_grain',    name: '🎞️ Hạt Phim & Vignette' },
     { id: 'pro_lut',       name: '🎨 8 Bộ Màu LUT Chuẩn' },
     { id: 'kinetic_text',  name: '💬 6 Kiểu Chữ Động' },
@@ -64,7 +68,6 @@
     { id: 'riser',   label: '📈 Riser' }
   ];
 
-  // ================= 1. TRẠNG THÁI & ĐỒNG BỘ FIREBASE CLOUD =================
   function defaultSyncedData() {
     return {
       preferences: {
@@ -106,12 +109,11 @@
   let copilotHistory = [];
   let sttTranscriptLines = [];
 
-  // Quản lý phiên Xem Thử / Render chống xung đột tuyệt đối
   let isRendering = false;
   let isExportingNow = false;
   let renderRunToken = 0;
   let previewAnimId = null;
-  let activeSessionHandles = null; // { videoPool, bgmAudio, voiceAudio, audioCtx, resolvers: Set }
+  let activeSessionHandles = null;
   let grainCanvas = null;
   let syncTimer = null;
 
@@ -159,7 +161,6 @@
     });
   }
 
-  // Dừng tức thì tiến trình Xem Thử (<1ms) để không bao giờ xung đột với nút Render
   function stopPreviewPipeline(silent = false) {
     if (isExportingNow) return false;
     const wasRunning = isRendering || Boolean(activeSessionHandles);
@@ -170,12 +171,10 @@
     if (activeSessionHandles) {
       const h = activeSessionHandles;
       activeSessionHandles = null;
-      if (h.videoPool) {
-        h.videoPool.forEach((v) => { try { v.pause(); } catch (_) {} });
-      }
+      if (h.videoPool) h.videoPool.forEach((v) => { try { v.pause(); } catch (_) {} });
       if (h.bgmAudio) { try { h.bgmAudio.pause(); h.bgmAudio.currentTime = 0; } catch (_) {} }
       if (h.voiceAudio) { try { h.voiceAudio.pause(); h.voiceAudio.currentTime = 0; } catch (_) {} }
-      if (h.audioCtx) { h.audioCtx.close().catch(() => {}); }
+      if (h.audioCtx) h.audioCtx.close().catch(() => {});
       if (h.resolvers) {
         h.resolvers.forEach((fn) => { try { fn(); } catch (_) {} });
         h.resolvers.clear();
@@ -197,7 +196,6 @@
 
   window.__acStopPreview = stopPreviewPipeline;
 
-  // Hàm tua video an toàn: tự thoát ngay khi bấm Dừng hoặc sau 1.2s
   function safeSeekVideo(v, targetSec, timeoutMs = 1200, sessionHandles = null) {
     return new Promise((resolve) => {
       let done = false;
@@ -288,7 +286,7 @@
       id: 'prj_' + Date.now(),
       savedAt: Date.now(),
       genre: currentMasterPlan.detectedGenre || 'Dự án dựng phim',
-      style: currentMasterPlan.matchedReference?.styleName || 'AutoCut v6',
+      style: currentMasterPlan.matchedReference?.styleName || 'AutoCut v6.2',
       score: currentCritic?.score || null,
       plan: currentMasterPlan,
       critic: currentCritic,
@@ -299,7 +297,6 @@
     saveLocalAndScheduleCloudSync(true);
   }
 
-  // ================= 2. TOÁN CHUYỂN ĐỘNG & SFX MIỄN PHÍ =================
   function applyEasing(t, type = 'easeOutExpo') {
     const x = Math.min(1, Math.max(0, t));
     if (type === 'easeInOutCubic') return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
@@ -318,7 +315,7 @@
     const img = gctx.createImageData(160, 160);
     for (let i = 0; i < img.data.length; i += 4) {
       const v = (Math.random() * 255) | 0;
-      img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v; img.data[i + 3] = 18;
+      img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v; img.data[i + 3] = 16;
     }
     gctx.putImageData(img, 0, 0);
     return grainCanvas;
@@ -388,7 +385,6 @@
     } catch (_) {}
   }
 
-  // ================= 3. ĐO NHỊP NHẠC THẬT (REAL BEAT-SYNC) & SÓNG ÂM =================
   async function detectMusicBeats(file) {
     try {
       const buf = await file.arrayBuffer();
@@ -448,7 +444,7 @@
       } else {
         cursorOut += origOutDur;
       }
-      if (idx > 0 && activeSkills.has('fx_trans')) seg.transition = idx % 2 === 0 ? 'zoom_burst' : 'flash';
+      if (idx > 0 && activeSkills.has('fx_trans')) seg.transition = 'zoom_burst';
     });
     return plan;
   }
@@ -478,7 +474,6 @@
     } catch (_) { return { hasAudio: false }; }
   }
 
-  // ================= 4. QUÉT ĐA CLIP THÔ (MULTI-CLIP SCANNER) =================
   function getVideoDuration(url) {
     return new Promise((resolve) => {
       const v = document.createElement('video');
@@ -535,44 +530,59 @@
     const maxClipIdx = Math.max(0, clipsInfo.length - 1);
     if (!Array.isArray(p.segments) || !p.segments.length) {
       p.segments = clipsInfo.map((c, idx) => ({
-        clipIndex: idx, startSec: 0, endSec: Math.min(3.0, c.durationSec || 3), speed: 1.0,
-        zoomFrom: 1.0, zoomTo: 1.12, focalX: 0.5, focalY: 0.5, easing: 'easeOutExpo',
-        transition: idx === 0 ? 'flash' : 'slide_left', sfx: idx === 0 ? 'boom' : 'whoosh', label: `Cảnh từ ${c.name}`
+        clipIndex: idx, startSec: 0, endSec: Math.min(8.0, c.durationSec || 8), speed: 1.0,
+        zoomFrom: 1.0, zoomTo: 1.05, focalX: 0.5, focalY: 0.45, easing: 'easeInOutCubic',
+        transition: 'none', sfx: 'none', label: `Cảnh từ ${c.name}`
       }));
     }
-    p.segments = p.segments.map((s) => {
+
+    p.segments = p.segments.map((s, idx) => {
       const ci = Math.min(maxClipIdx, Math.max(0, Number(s.clipIndex) || 0));
       const clipDur = Math.max(2, Number(clipsInfo[ci]?.durationSec) || 10);
-      const st = Math.max(0, Math.min(clipDur - 0.5, Number(s.startSec) || 0));
-      const en = Math.max(st + 0.6, Math.min(clipDur, Number(s.endSec) || st + 2.5));
+      let st = Math.max(0, Math.min(clipDur - 0.5, Number(s.startSec) || 0));
+      let en = Math.max(st + 0.6, Math.min(clipDur, Number(s.endSec) || st + 2.5));
+
+      // Cảnh mở đầu gần đầu clip (<0.8s) lấy sát về 0.0s để không bị cắt cụt nửa đầu câu
+      if (idx === 0 && st > 0 && st <= 0.8) st = 0;
+
       return {
         clipIndex: ci,
         startSec: Number(st.toFixed(2)),
         endSec: Number(en.toFixed(2)),
         speed: Math.min(1.6, Math.max(0.7, Number(s.speed) || 1.0)),
         zoomFrom: Number(s.zoomFrom) || 1.0,
-        zoomTo: Number(s.zoomTo) || 1.12,
+        zoomTo: Math.min(1.12, Number(s.zoomTo) || 1.05),
         focalX: Math.min(0.85, Math.max(0.15, Number(s.focalX ?? 0.5))),
-        focalY: Math.min(0.85, Math.max(0.15, Number(s.focalY ?? 0.5))),
-        easing: s.easing || 'easeOutExpo',
-        transition: s.transition || 'flash',
-        sfx: s.sfx || 'whoosh',
+        focalY: Math.min(0.85, Math.max(0.15, Number(s.focalY ?? 0.45))),
+        easing: s.easing || 'easeInOutCubic',
+        transition: idx === 0 ? 'none' : (s.transition || 'none'),
+        sfx: s.sfx || 'none',
         label: s.label || `Cảnh Clip #${ci + 1}`
       };
-    }).slice(0, 12);
+    }).slice(0, 16);
 
-    p.lutPreset = LUT_PRESETS[p.lutPreset] ? p.lutPreset : 'tiktok_commerce';
+    p.lutPreset = LUT_PRESETS[p.lutPreset] ? p.lutPreset : 'natural_crisp';
     p.aspectRatio = ['9:16', '16:9', '1:1'].includes(p.aspectRatio) ? p.aspectRatio : '9:16';
     p.textStyle = TEXT_STYLES.some((t) => t.id === p.textStyle && t.id !== 'auto') ? p.textStyle : 'hormozi';
     p.subtitles = Array.isArray(p.subtitles) ? p.subtitles : [];
     p.stickers = Array.isArray(p.stickers) ? p.stickers : [];
-    p.titleCard = p.titleCard || { enabled: true, durationSec: 1.5, headline: brandTag || 'AUTOCUT PRO', subline: p.detectedGenre || 'Bản Dựng Chuyên Nghiệp' };
-    p.lowerThird = p.lowerThird || { enabled: Boolean(brandTag), startSec: 2.0, endSec: 5.5, title: brandTag || 'Điểm Nhấn Nổi Bật', subtitle: 'Chất lượng chuẩn cao cấp' };
-    p.endCard = p.endCard || { enabled: true, durationSec: 1.8, cta: 'Đặt Ngay Hôm Nay', subCta: brandTag || 'Cảm ơn bạn đã xem' };
+
+    // Chặn Title Card chữ mẫu chung chung che đầu video
+    const genericTitleRx = /^(kiến thức chuyên sâu|autocut pro|chia sẻ hữu ích|video nổi bật)?$/i;
+    const rawTitle = (p.titleCard && p.titleCard.headline) ? String(p.titleCard.headline).trim() : '';
+    const keepTitle = Boolean(p.titleCard && p.titleCard.enabled && rawTitle && !genericTitleRx.test(rawTitle));
+    p.titleCard = {
+      enabled: keepTitle,
+      durationSec: Number(p.titleCard?.durationSec) || 1.4,
+      headline: rawTitle,
+      subline: p.titleCard?.subline || ''
+    };
+
+    p.lowerThird = p.lowerThird || { enabled: Boolean(brandTag), startSec: 1.8, endSec: 5.2, title: brandTag || '', subtitle: '' };
+    p.endCard = p.endCard || { enabled: true, durationSec: 1.6, cta: brandTag || 'Theo Dõi Kênh Ngay', subCta: 'Cảm ơn bạn đã xem' };
     return p;
   }
 
-  // ================= 5. CHẠY QUÉT ĐA CLIP, CHAT CO-PILOT & CHẤM ĐIỂM VIRAL =================
   function ensureClipsAvailable() {
     if (!loadedClips.length) {
       const extVid = Array.from(document.querySelectorAll('video')).find((v) => v.src && v.readyState >= 1);
@@ -860,12 +870,11 @@
     drawThumbnailCanvas(kit);
   }
 
-  // ================= 6. HIỂN THỊ KẾT QUẢ BẢN DỰNG & CHAT CO-PILOT =================
   function renderMasterWorkspace(plan, sources) {
     const el = document.getElementById('ac-auto-result');
     if (!el || !plan) return;
     const lutInfo = LUT_PRESETS[plan.lutPreset] || LUT_PRESETS.tiktok_commerce;
-    const totalOutSec = plan.segments.reduce((acc, s) => acc + (s.endSec - s.startSec) / s.speed, 0) + (activeSkills.has('end_card') && plan.endCard?.enabled ? Number(plan.endCard.durationSec || 1.8) : 0);
+    const totalOutSec = plan.segments.reduce((acc, s) => acc + (s.endSec - s.startSec) / s.speed, 0) + (activeSkills.has('end_card') && plan.endCard?.enabled ? Number(plan.endCard.durationSec || 1.6) : 0);
 
     const sourcesHtml = sources.length
       ? `<div style="margin-top:6px; font-size:11px; color:#94a3b8;">🌐 <b>Nguồn xu hướng:</b> ${sources.map((s) => `<a href="${s.url}" target="_blank" style="color:#38bdf8; margin-right:6px;">${s.title.slice(0, 32)}</a>`).join('')}</div>`
@@ -902,7 +911,7 @@
           <div style="font-size:11px; font-weight:800; color:#c4b5fd; margin-bottom:5px;">💬 CHAT CO-PILOT — Sửa từng cảnh không cần quét lại</div>
           <div id="ac-copilot-log" style="max-height:115px; overflow-y:auto; margin-bottom:6px;"></div>
           <div style="display:flex; gap:6px;">
-            <input class="acp-inp" id="ac-copilot-input" placeholder="VD: Đổi cảnh 2 sang Glitch, sửa phụ đề câu 1 thành..." />
+            <input class="acp-inp" id="ac-copilot-input" placeholder="VD: Đổi cảnh 2 sang cắt mượt, sửa phụ đề câu 1 thành..." />
             <button class="acp-btn" id="ac-mic-copilot" data-default-label="🎙️" style="padding:0 10px;">🎙️</button>
             <button class="acp-btn acp-btn-main" id="ac-send-copilot">Sửa</button>
           </div>
@@ -955,7 +964,6 @@
     setTimeout(updatePreviewControlButtons, 150);
   }
 
-  // ================= 7. BỘ VẼ CANVAS (SMART FOCAL TRACKING + 6 TEXT + STICKERS + CARDS) =================
   function getCanvasDims(ratio) {
     if (ratio === '16:9') return { w: 1280, h: 720 };
     if (ratio === '1:1') return { w: 720, h: 720 };
@@ -970,14 +978,14 @@
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#050814'; ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = '#94a3b8'; ctx.font = 'bold 26px system-ui, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('Sẵn sàng phát thử & xuất bản dựng Pro v6', w / 2, h / 2);
+    ctx.fillText('Sẵn sàng phát thử & xuất bản dựng Pro v6.2', w / 2, h / 2);
   }
 
   function drawKineticSubtitle(ctx, w, h, sub, prog, styleId) {
     if (!sub || !sub.text) return;
     ctx.save();
     const rawText = styleId === 'typewriter' ? sub.text.slice(0, Math.max(1, Math.ceil(sub.text.length * Math.min(1, prog * 1.45)))) : sub.text;
-    const fontSize = Math.round(w * (styleId === 'minimal_lower' || styleId === 'cinematic_clean' ? 0.044 : 0.056));
+    const fontSize = Math.round(w * (styleId === 'minimal_lower' || styleId === 'cinematic_clean' ? 0.044 : 0.054));
     ctx.font = `${styleId === 'cinematic_clean' ? '700' : '900'} ${fontSize}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
 
@@ -988,10 +996,10 @@
     if (cur) lines.push(cur);
 
     const enter = applyEasing(Math.min(1, prog / 0.16), 'springPop');
-    const baseY = h * (styleId === 'minimal_lower' ? 0.86 : 0.77) - ((lines.length - 1) * fontSize * 0.65) + (1 - enter) * 18;
+    const baseY = h * 0.65 - ((lines.length - 1) * fontSize * 0.65) + (1 - enter) * 14;
     ctx.globalAlpha = Math.min(1, prog / 0.1);
     ctx.translate(w / 2, baseY);
-    if (styleId === 'hormozi' || styleId === 'karaoke_box') { const sc = 0.88 + 0.12 * enter; ctx.scale(sc, sc); }
+    if (styleId === 'hormozi' || styleId === 'karaoke_box') { const sc = 0.92 + 0.08 * enter; ctx.scale(sc, sc); }
 
     const hl = (sub.highlight || '').toLowerCase();
     lines.forEach((line, idx) => {
@@ -1003,7 +1011,7 @@
         drawRoundedRect(ctx, -mw / 2 - 22, y - fontSize / 2 - 10, mw + 44, fontSize + 20, 16); ctx.fill();
         ctx.fillStyle = isHL ? '#fde047' : '#ffffff'; ctx.fillText(line, 0, y);
       } else if (styleId === 'neon_glow') {
-        ctx.shadowColor = isHL ? '#f43f5e' : '#38bdf8'; ctx.shadowBlur = 22;
+        ctx.shadowColor = isHL ? '#f43f5e' : '#38bdf8'; ctx.shadowBlur = 20;
         ctx.lineWidth = 4; ctx.strokeStyle = '#0f172a'; ctx.strokeText(line, 0, y);
         ctx.fillStyle = isHL ? '#fda4af' : '#e0f2fe'; ctx.fillText(line, 0, y);
       } else if (styleId === 'cinematic_clean' || styleId === 'minimal_lower') {
@@ -1022,60 +1030,75 @@
   }
 
   function drawOverlaysV6(ctx, w, h, plan, elapsed) {
-    if (activeSkills.has('hook_3s') && plan.titleCard?.enabled && elapsed <= (plan.titleCard.durationSec || 1.6)) {
-      const p = elapsed / (plan.titleCard.durationSec || 1.6);
-      const inE = applyEasing(Math.min(1, p / 0.3), 'easeOutExpo');
+    // 1. Title Card: đặt gọn sát mép trên (8%) không che đầu/mặt nhân vật và chỉ hiện khi có tiêu đề thật
+    if (activeSkills.has('hook_3s') && plan.titleCard?.enabled && plan.titleCard.headline && elapsed <= (plan.titleCard.durationSec || 1.4)) {
+      const p = elapsed / (plan.titleCard.durationSec || 1.4);
+      const inE = applyEasing(Math.min(1, p / 0.28), 'easeOutExpo');
       ctx.save(); ctx.globalAlpha = inE * (p > 0.78 ? Math.max(0, 1 - (p - 0.78) / 0.22) : 1);
-      const y = h * 0.2 + (1 - inE) * 26;
-      const fm = Math.round(w * 0.064); ctx.font = `900 ${fm}px system-ui, sans-serif`; ctx.textAlign = 'center';
-      const tw = Math.min(w * 0.88, Math.max(ctx.measureText(plan.titleCard.headline || '').width + 52, w * 0.54));
-      const bh = fm * 2.1;
+      const y = h * 0.085 + (1 - inE) * 14;
+      const fm = Math.round(w * 0.044); ctx.font = `900 ${fm}px system-ui, sans-serif`; ctx.textAlign = 'center';
+      const tw = Math.min(w * 0.86, Math.max(ctx.measureText(plan.titleCard.headline).width + 44, w * 0.45));
+      const bh = plan.titleCard.subline ? fm * 2.15 : fm * 1.55;
       const g = ctx.createLinearGradient(w / 2 - tw / 2, y - bh / 2, w / 2 + tw / 2, y + bh / 2);
-      g.addColorStop(0, 'rgba(15,23,42,0.84)'); g.addColorStop(1, 'rgba(49,46,129,0.84)');
-      ctx.fillStyle = g; drawRoundedRect(ctx, w / 2 - tw / 2, y - bh / 2, tw, bh, 18); ctx.fill();
-      ctx.fillStyle = '#fff'; ctx.fillText(plan.titleCard.headline || '', w / 2, y - fm * 0.15);
-      if (plan.titleCard.subline) { ctx.font = `600 ${Math.round(w * 0.032)}px system-ui, sans-serif`; ctx.fillStyle = '#fde047'; ctx.fillText(plan.titleCard.subline, w / 2, y + fm * 0.55); }
+      g.addColorStop(0, 'rgba(15,23,42,0.82)'); g.addColorStop(1, 'rgba(49,46,129,0.82)');
+      ctx.fillStyle = g; drawRoundedRect(ctx, w / 2 - tw / 2, y - bh / 2, tw, bh, 14); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.fillText(plan.titleCard.headline, w / 2, plan.titleCard.subline ? y - fm * 0.16 : y + fm * 0.32);
+      if (plan.titleCard.subline) {
+        ctx.font = `600 ${Math.round(w * 0.026)}px system-ui, sans-serif`;
+        ctx.fillStyle = '#fde047';
+        ctx.fillText(plan.titleCard.subline, w / 2, y + fm * 0.56);
+      }
       ctx.restore();
     }
-    if (activeSkills.has('lower_third') && plan.lowerThird?.enabled && elapsed >= plan.lowerThird.startSec && elapsed <= plan.lowerThird.endSec) {
+
+    // 2. Lower-Third: đẩy xuống 76% (gọn 62px) để tách biệt hẳn với phụ đề ở 62%, tuyệt đối không đè chữ
+    if (activeSkills.has('lower_third') && plan.lowerThird?.enabled && (plan.lowerThird.title || plan.lowerThird.subtitle) && elapsed >= plan.lowerThird.startSec && elapsed <= plan.lowerThird.endSec) {
       const loc = (elapsed - plan.lowerThird.startSec) / Math.max(0.5, plan.lowerThird.endSec - plan.lowerThird.startSec);
       const sIn = applyEasing(Math.min(1, loc / 0.18), 'easeOutExpo');
       ctx.save(); ctx.globalAlpha = sIn * (loc > 0.85 ? Math.max(0, 1 - (loc - 0.85) / 0.15) : 1);
-      const x = 28 - (1 - sIn) * 140; const y = h * 0.62; const bw = Math.min(w * 0.72, 430);
-      ctx.fillStyle = 'rgba(10,15,30,0.82)'; drawRoundedRect(ctx, x, y, bw, 84, 14); ctx.fill();
-      ctx.fillStyle = '#8b5cf6'; drawRoundedRect(ctx, x, y, 8, 84, 4); ctx.fill();
-      ctx.textAlign = 'left'; ctx.fillStyle = '#f8fafc'; ctx.font = `800 ${Math.round(w * 0.036)}px system-ui, sans-serif`;
-      ctx.fillText((plan.lowerThird.title || '').slice(0, 28), x + 22, y + 34);
-      ctx.fillStyle = '#38bdf8'; ctx.font = `600 ${Math.round(w * 0.026)}px system-ui, sans-serif`;
-      ctx.fillText((plan.lowerThird.subtitle || '').slice(0, 36), x + 22, y + 62);
+      const x = 24 - (1 - sIn) * 110;
+      const y = Math.round(h * 0.765);
+      const bh = 62;
+      const bw = Math.min(w * 0.68, 390);
+      ctx.fillStyle = 'rgba(10,15,30,0.80)'; drawRoundedRect(ctx, x, y, bw, bh, 12); ctx.fill();
+      ctx.fillStyle = '#38bdf8'; drawRoundedRect(ctx, x, y, 6, bh, 3); ctx.fill();
+      ctx.textAlign = 'left'; ctx.fillStyle = '#f8fafc'; ctx.font = `800 ${Math.round(w * 0.031)}px system-ui, sans-serif`;
+      ctx.fillText((plan.lowerThird.title || '').slice(0, 28), x + 18, y + 25);
+      if (plan.lowerThird.subtitle) {
+        ctx.fillStyle = '#93c5fd'; ctx.font = `600 ${Math.round(w * 0.023)}px system-ui, sans-serif`;
+        ctx.fillText(plan.lowerThird.subtitle.slice(0, 36), x + 18, y + 47);
+      }
       ctx.restore();
     }
+
+    // 3. Stickers: đẩy sát góc trên (9%) không che mặt
     if (activeSkills.has('stickers') && Array.isArray(plan.stickers)) {
       plan.stickers.forEach((st) => {
         if (elapsed < st.startSec || elapsed > st.endSec) return;
         const loc = (elapsed - st.startSec) / Math.max(0.2, st.endSec - st.startSec);
         const pop = applyEasing(Math.min(1, loc / 0.25), 'springPop');
         ctx.save(); ctx.globalAlpha = loc > 0.85 ? Math.max(0, 1 - (loc - 0.85) / 0.15) : 1;
-        const px = st.position === 'top_left' ? w * 0.24 : w * 0.74;
-        const py = (st.position === 'mid_right' ? h * 0.44 : h * 0.14) + Math.sin(elapsed * 5) * 5;
+        const px = st.position === 'top_left' ? w * 0.25 : w * 0.74;
+        const py = (st.position === 'mid_right' ? h * 0.48 : h * 0.095) + Math.sin(elapsed * 4) * 3;
         ctx.translate(px, py); ctx.scale(pop, pop);
         const txt = `${st.icon || '✨'} ${st.label || ''}`.trim();
-        const fs = Math.round(w * 0.035); ctx.font = `800 ${fs}px system-ui, sans-serif`;
-        const tw = ctx.measureText(txt).width + 30; const th = fs + 22;
+        const fs = Math.round(w * 0.031); ctx.font = `800 ${fs}px system-ui, sans-serif`;
+        const tw = ctx.measureText(txt).width + 26; const th = fs + 18;
         const g = ctx.createLinearGradient(-tw / 2, -th / 2, tw / 2, th / 2); g.addColorStop(0, '#f59e0b'); g.addColorStop(1, '#ef4444');
         ctx.fillStyle = g; drawRoundedRect(ctx, -tw / 2, -th / 2, tw, th, 999); ctx.fill();
-        ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+        ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText(txt, 0, 1);
         ctx.restore();
       });
     }
+
     if (activeSkills.has('kinetic_text') && plan.subtitles?.length) {
       const sub = plan.subtitles.find((s) => elapsed >= Number(s.startSec) && elapsed <= Number(s.endSec));
       if (sub) drawKineticSubtitle(ctx, w, h, sub, (elapsed - Number(sub.startSec)) / Math.max(0.2, Number(sub.endSec) - Number(sub.startSec)), plan.textStyle);
     }
   }
 
-  function drawVideoFrameV6(ctx, video, w, h, seg, segProgress, lut, elapsedOut, plan) {
+  function drawVideoFrameV6(ctx, video, w, h, seg, segProgress, lut, elapsedOut, plan, segIndex = 0) {
     ctx.save();
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
 
@@ -1085,15 +1108,18 @@
     let zoom = seg.zoomFrom + (seg.zoomTo - seg.zoomFrom) * easedP;
     let offsetX = 0;
 
-    const transActive = activeSkills.has('fx_trans') && segProgress < 0.16;
-    const transP = transActive ? 1 - segProgress / 0.16 : 0;
-    if (transActive && seg.transition === 'slide_left') offsetX = transP * w * 0.24;
-    if (transActive && seg.transition === 'zoom_burst') zoom *= (1 + transP * 0.22);
+    // Tuyệt đối không chạy hiệu ứng che/tối ở cảnh mở đầu (segIndex === 0); các cảnh sau giữ chuyển cảnh êm dịu
+    const transWindow = 0.09;
+    const transActive = segIndex > 0 && activeSkills.has('fx_trans') && seg.transition && seg.transition !== 'none' && segProgress < transWindow;
+    const transP = transActive ? Math.pow(1 - segProgress / transWindow, 2) : 0;
+
+    if (transActive && seg.transition === 'slide_left') offsetX = transP * w * 0.09;
+    if (transActive && seg.transition === 'zoom_burst') zoom *= (1 + transP * 0.07);
 
     const fx = activeSkills.has('smart_focal') ? (seg.focalX ?? 0.5) : 0.5;
-    const fy = activeSkills.has('smart_focal') ? (seg.focalY ?? 0.5) : 0.5;
-    const curFx = 0.5 + (fx - 0.5) * Math.min(1, easedP * 1.35 + 0.35);
-    const curFy = 0.5 + (fy - 0.5) * Math.min(1, easedP * 1.35 + 0.35);
+    const fy = activeSkills.has('smart_focal') ? (seg.focalY ?? 0.45) : 0.45;
+    const curFx = 0.5 + (fx - 0.5) * Math.min(1, easedP * 1.2 + 0.4);
+    const curFy = 0.5 + (fy - 0.5) * Math.min(1, easedP * 1.2 + 0.4);
 
     const coverScale = Math.max(w / vw, h / vh) * Math.max(1, zoom);
     const dw = vw * coverScale;
@@ -1109,37 +1135,42 @@
     if (activeSkills.has('film_grain')) {
       const pat = ctx.createPattern(getGrainCanvas(), 'repeat');
       if (pat) {
-        ctx.save(); ctx.globalAlpha = 0.25; ctx.translate((Math.random() * 40) | 0, (Math.random() * 40) | 0);
+        ctx.save(); ctx.globalAlpha = 0.22; ctx.translate((Math.random() * 40) | 0, (Math.random() * 40) | 0);
         ctx.fillStyle = pat; ctx.fillRect(-40, -40, w + 80, h + 80); ctx.restore();
       }
       if (lut.vignette > 0) {
-        const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.32, w / 2, h / 2, Math.max(w, h) * 0.72);
+        const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.34, w / 2, h / 2, Math.max(w, h) * 0.74);
         g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${lut.vignette})`);
         ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
       }
     }
 
+    // Chuyển cảnh cực êm: không bao giờ phủ tối đen 80% hay chớp cam gắt lên mặt nhân vật
     if (transActive) {
-      if (seg.transition === 'flash') { ctx.fillStyle = `rgba(255,255,255,${(transP * 0.58).toFixed(2)})`; ctx.fillRect(0, 0, w, h); }
-      else if (seg.transition === 'light_leak') {
+      if (seg.transition === 'flash') {
+        ctx.fillStyle = `rgba(255,255,255,${(transP * 0.20).toFixed(2)})`;
+        ctx.fillRect(0, 0, w, h);
+      } else if (seg.transition === 'light_leak') {
         const lg = ctx.createLinearGradient(0, 0, w, h);
-        lg.addColorStop(0, `rgba(251,146,60,${(transP * 0.52).toFixed(2)})`); lg.addColorStop(1, `rgba(168,85,247,${(transP * 0.35).toFixed(2)})`);
+        lg.addColorStop(0, `rgba(251,191,36,${(transP * 0.16).toFixed(2)})`);
+        lg.addColorStop(1, `rgba(56,189,248,${(transP * 0.12).toFixed(2)})`);
         ctx.fillStyle = lg; ctx.fillRect(0, 0, w, h);
       } else if (seg.transition === 'glitch') {
-        ctx.fillStyle = `rgba(56,189,248,${(transP * 0.25).toFixed(2)})`; ctx.fillRect(0, Math.random() * h * 0.6, w, 28);
-        ctx.fillStyle = `rgba(244,63,94,${(transP * 0.25).toFixed(2)})`; ctx.fillRect(0, Math.random() * h * 0.8, w, 18);
-      } else if (seg.transition === 'fade') { ctx.fillStyle = `rgba(0,0,0,${(transP * 0.78).toFixed(2)})`; ctx.fillRect(0, 0, w, h); }
+        ctx.fillStyle = `rgba(56,189,248,${(transP * 0.14).toFixed(2)})`;
+        ctx.fillRect(0, Math.random() * h * 0.7, w, 16);
+      } else if (seg.transition === 'fade') {
+        ctx.fillStyle = `rgba(0,0,0,${(transP * 0.16).toFixed(2)})`;
+        ctx.fillRect(0, 0, w, h);
+      }
     }
 
     drawOverlaysV6(ctx, w, h, plan, elapsedOut);
     ctx.restore();
   }
 
-  // ================= 8. ĐỘNG CƠ RENDER ĐA CLIP + DỪNG TỨC THÌ KHÔNG XUNG ĐỘT =================
   async function executeRenderPipeline(exportFile = false) {
     if (!currentMasterPlan || !ensureClipsAvailable()) return;
 
-    // Không cho chạy đè khi đang Render xuất file; nếu đang Xem Thử thì ngắt sạch ngay lập tức
     if (isExportingNow) return;
     if (isRendering || activeSessionHandles) {
       stopPreviewPipeline(true);
@@ -1156,7 +1187,7 @@
     const { w, h } = getCanvasDims(currentMasterPlan.aspectRatio);
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext('2d');
-    const lut = LUT_PRESETS[currentMasterPlan.lutPreset] || LUT_PRESETS.tiktok_commerce;
+    const lut = LUT_PRESETS[currentMasterPlan.lutPreset] || LUT_PRESETS.natural_crisp;
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     const audioCtx = new AudioCtx();
@@ -1296,7 +1327,7 @@
                 }
               });
             }
-            drawVideoFrameV6(ctx, v, w, h, seg, Math.min(1, le / Math.max(0.1, segOutDur)), lut, curOut, currentMasterPlan);
+            drawVideoFrameV6(ctx, v, w, h, seg, Math.min(1, le / Math.max(0.1, segOutDur)), lut, curOut, currentMasterPlan, i);
             if (v.currentTime >= seg.endSec || v.ended || le >= segOutDur + 0.12) {
               finishSeg(); return;
             }
@@ -1308,8 +1339,8 @@
       }
 
       if (myToken === renderRunToken && activeSkills.has('end_card') && currentMasterPlan.endCard?.enabled) {
-        const endDur = Number(currentMasterPlan.endCard.durationSec || 1.8);
-        if (activeSkills.has('sfx_synth')) triggerSFX(audioCtx, mixBus, 'sparkle', sfxVol);
+        const endDur = Number(currentMasterPlan.endCard.durationSec || 1.6);
+        if (activeSkills.has('sfx_synth')) triggerSFX(audioCtx, mixBus, 'sparkle', sfxVol * 0.65);
         const endStart = performance.now();
         await new Promise((resEnd) => {
           let endDone = false;
@@ -1327,13 +1358,14 @@
             const le = (performance.now() - endStart) / 1000;
             const prog = Math.min(1, le / endDur);
             ctx.save();
+            ctx.globalAlpha = Math.min(1, prog / 0.25);
             const g = ctx.createLinearGradient(0, 0, w, h); g.addColorStop(0, '#090d1f'); g.addColorStop(0.5, '#1e1b4b'); g.addColorStop(1, '#090d1f');
             ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
             const ease = applyEasing(Math.min(1, prog / 0.35), 'springPop');
-            ctx.translate(w / 2, h / 2); ctx.scale(0.8 + 0.2 * ease, 0.8 + 0.2 * ease); ctx.textAlign = 'center';
-            ctx.font = `900 ${Math.round(w * 0.07)}px system-ui, sans-serif`; ctx.fillStyle = '#fde047';
-            ctx.fillText(currentMasterPlan.endCard.cta || 'Đặt Ngay Hôm Nay', 0, -22);
-            if (currentMasterPlan.endCard.subCta) { ctx.font = `700 ${Math.round(w * 0.038)}px system-ui, sans-serif`; ctx.fillStyle = '#e2e8f0'; ctx.fillText(currentMasterPlan.endCard.subCta, 0, 42); }
+            ctx.translate(w / 2, h / 2); ctx.scale(0.85 + 0.15 * ease, 0.85 + 0.15 * ease); ctx.textAlign = 'center';
+            ctx.font = `900 ${Math.round(w * 0.068)}px system-ui, sans-serif`; ctx.fillStyle = '#fde047';
+            ctx.fillText(currentMasterPlan.endCard.cta || 'Theo Dõi Kênh Ngay', 0, -22);
+            if (currentMasterPlan.endCard.subCta) { ctx.font = `700 ${Math.round(w * 0.036)}px system-ui, sans-serif`; ctx.fillStyle = '#e2e8f0'; ctx.fillText(currentMasterPlan.endCard.subCta, 0, 40); }
             ctx.restore();
             if (le >= endDur) { finishEnd(); return; }
             previewAnimId = requestAnimationFrame(tickEnd);
@@ -1370,7 +1402,6 @@
       audioCtx.close().catch(() => {});
       sessionHandles.resolvers.clear();
 
-      // Chỉ cập nhật cờ toàn cục nếu đúng là phiên hiện tại (tránh luồng cũ ghi đè luồng Render mới)
       if (activeSessionHandles === sessionHandles) activeSessionHandles = null;
       if (myToken === renderRunToken) {
         isRendering = false;
@@ -1380,7 +1411,6 @@
     }
   }
 
-  // ================= 9. GIỌNG NÓI 2 CHIỀU & CẮT THEO LỜI THOẠI =================
   let recognition = null; let isListening = false;
 
   function toggleMicDictation(targetId, btnEl) {
@@ -1454,8 +1484,8 @@
         const dur = Math.max(0.6, (Number(l.endSec) || 2) - (Number(l.startSec) || 0));
         newSegs.push({
           clipIndex: 0, startSec: Number(l.startSec) || 0, endSec: Number(l.endSec) || dur, speed: 1.0,
-          zoomFrom: 1.0, zoomTo: i % 2 === 0 ? 1.08 : 1.0, focalX: 0.5, focalY: 0.45,
-          easing: 'easeOutExpo', transition: i === 0 ? 'flash' : 'fade', sfx: i === 0 ? 'pop' : 'none', label: l.text.slice(0, 28)
+          zoomFrom: 1.0, zoomTo: i % 2 === 0 ? 1.05 : 1.0, focalX: 0.5, focalY: 0.45,
+          easing: 'easeInOutCubic', transition: 'none', sfx: 'none', label: l.text.slice(0, 28)
         });
         newSubs.push({ startSec: Number(outCursor.toFixed(2)), endSec: Number((outCursor + dur).toFixed(2)), text: l.text, highlight: l.highlight || '' });
         outCursor += dur;
@@ -1508,7 +1538,6 @@
     } catch (e) { st.innerHTML = `<span style="color:#f87171;">⚠️ ${e.message}</span>`; }
   }
 
-  // ================= 10. QUẢN LÝ UI, CLIP LIST & DỰ ÁN ĐỒNG BỘ =================
   function renderBehaviorBanner() {
     const el = document.getElementById('ac-behavior-summary');
     if (!el) return;
@@ -1647,7 +1676,7 @@
     drawer.innerHTML = `
       <div class="acp-head">
         <div>
-          <div style="font-size:15px; font-weight:800; color:#fbbf24;">🚀 AUTOCUT AI PRO v6.1</div>
+          <div style="font-size:15px; font-weight:800; color:#fbbf24;">🚀 AUTOCUT AI PRO v6.2</div>
           <div id="ac-sync-badge" style="font-size:11px; color:#38bdf8;">☁️ Đang kết nối đồng bộ Cloud...</div>
         </div>
         <div style="display:flex; gap:6px;">
