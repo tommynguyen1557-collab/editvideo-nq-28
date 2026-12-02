@@ -161,4 +161,125 @@
     return cues
       .filter((c) => c && (Number(c.startSec) || 0) < totalDur - 0.9)
       .map((c) => {
-        const st = Math.max
+        const st = Math.max(1.2, Number(c.startSec) || 1.2);
+        const en = Math.min(totalDur - 0.15, Math.max(st + 1.4, Number(c.endSec) || st + 3.2));
+        return { ...c, startSec: Number(st.toFixed(2)), endSec: Number(en.toFixed(2)) };
+      });
+  }
+
+  // ================= 2. CAN THIỆP FETCH (CHẠY NGAY TRƯỚC REAL-SPEECH-LOCK TRÊN RESPONSE) =================
+  if (!window.__acSeamlessCutPatched) {
+    window.__acSeamlessCutPatched = true;
+    const prevFetch = window.fetch.bind(window);
+
+    window.fetch = async function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const isProxyPost = url.includes('autocut-ai-proxy') && init && String(init.method || 'GET').toUpperCase() === 'POST' && typeof init.body === 'string';
+      if (!isProxyPost) return prevFetch(input, init);
+
+      let payload = null;
+      try { payload = JSON.parse(init.body); } catch (_) { return prevFetch(input, init); }
+
+      const isEditAction = payload && (payload.action === 'auto_scan_and_edit' || payload.action === 'motion_director_plan');
+      const realLines = Array.isArray(payload?.realTranscript) ? payload.realTranscript : [];
+      const clipsInfo = Array.isArray(payload?.clipsInfo) ? payload.clipsInfo : [];
+
+      if (cfg.enabled && isEditAction && realLines.length > 0) {
+        const flowRule = '[QUY TẮC CẮT LIỀN MẠCH PHẦN 4]: Giữ đúng trình tự thời gian câu chuyện từ đầu đến cuối (không đảo đoạn sau lên trước), KHÔNG cắt giữa câu nói, gộp các câu thoại tốt liền nhau thành ít đoạn dài tự nhiên (6s-25s), đặt transition="none" và sfx="none" cho mọi đoạn thoại.';
+        payload.userHint = payload.userHint ? `${payload.userHint}\n${flowRule}` : flowRule;
+        init = { ...init, body: JSON.stringify(payload) };
+      }
+
+      const res = await prevFetch(input, init);
+      if (!cfg.enabled || !res.ok || !isEditAction || !realLines.length) return res;
+
+      try {
+        const data = await res.clone().json();
+        // Không can thiệp nếu người dùng vừa bấm áp dụng bản cắt tay từ Timeline Lọc Lặp
+        if (!data || !data.plan || /Retake Timeline|Real-Speech Lock/i.test(String(data.provider || ''))) return res;
+
+        const beforeCount = Array.isArray(data.plan.segments) ? data.plan.segments.length : 0;
+        const fixed = repairTalkingHeadSegments(data.plan.segments, realLines, clipsInfo);
+
+        if (fixed.changed && fixed.segments.length) {
+          data.plan.segments = fixed.segments;
+          if (Array.isArray(data.motionCues)) {
+            data.motionCues = clampMotionCuesToDuration(data.motionCues, fixed.segments);
+            data.plan.motionCues = data.motionCues;
+          } else if (Array.isArray(data.plan.motionCues)) {
+            data.plan.motionCues = clampMotionCuesToDuration(data.plan.motionCues, fixed.segments);
+          }
+
+          updateStatus(`✓ Đã chỉnh mạch thoại: ${beforeCount} đoạn → ${fixed.segments.length} đoạn trọn câu (không cắt cụt chữ)`);
+          return new Response(JSON.stringify(data), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' }
+          });
+        }
+      } catch (_) {}
+      return res;
+    };
+  }
+
+  // ================= 3. KHUNG CÀI ĐẶT GỌN NGAY TRONG BƯỚC 2 (LỌC LẶP & CẮT) =================
+  function mountSeamlessControls() {
+    const rrCard = document.getElementById('acrr-card');
+    if (!rrCard || document.getElementById('acscf-box')) return false;
+
+    const box = document.createElement('div');
+    box.id = 'acscf-box';
+    box.style.cssText = 'margin:7px 0; padding:8px 9px; border-radius:9px; background:#091522; border:1px solid #10b981;';
+    box.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+        <label style="display:flex; align-items:center; gap:6px; font-size:11px; font-weight:800; color:#34d399; cursor:pointer;">
+          <input type="checkbox" id="acscf-en" ${cfg.enabled ? 'checked' : ''} />
+          🎬 Cắt Cảnh Liền Mạch Theo Câu Hoàn Chỉnh
+        </label>
+        <span style="font-size:9.5px; color:#4ade80; font-weight:700;">Phần 4</span>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:3px; font-size:10.5px; color:#cbd5e1; margin-bottom:6px;">
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+          <input type="checkbox" id="acscf-order" ${cfg.keepOrder ? 'checked' : ''} />
+          Giữ đúng trình tự câu chuyện (chống đảo cảnh lung tung)
+        </label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+          <input type="checkbox" id="acscf-merge" ${cfg.mergeAdjacent ? 'checked' : ''} />
+          Tự gộp đoạn thoại liền kề & bỏ chuyển cảnh giật giữa câu
+        </label>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; font-size:10px; color:#94a3b8;">
+        <label>Đệm hơi thở:
+          <select id="acscf-pad" class="acp-sel" style="padding:3px 6px; font-size:10.5px; margin-top:2px;">
+            <option value="0.14" ${cfg.padSec == 0.14 ? 'selected' : ''}>0.14s (Gọn nhanh)</option>
+            <option value="0.20" ${cfg.padSec == 0.20 ? 'selected' : ''}>0.20s (Chuẩn mượt)</option>
+            <option value="0.28" ${cfg.padSec == 0.28 ? 'selected' : ''}>0.28s (Thoải mái)</option>
+          </select>
+        </label>
+        <label>Ngưỡng gộp thoại:
+          <select id="acscf-gap" class="acp-sel" style="padding:3px 6px; font-size:10.5px; margin-top:2px;">
+            <option value="0.8" ${cfg.mergeGapSec == 0.8 ? 'selected' : ''}>≤ 0.8s (Cắt sát)</option>
+            <option value="1.2" ${cfg.mergeGapSec == 1.2 ? 'selected' : ''}>≤ 1.2s (Chuẩn tự nhiên)</option>
+            <option value="1.8" ${cfg.mergeGapSec == 1.8 ? 'selected' : ''}>≤ 1.8s (Liền mạch tối đa)</option>
+          </select>
+        </label>
+      </div>
+      <div id="acscf-status" style="font-size:10px; color:#94a3b8; margin-top:5px;">Tự bảo vệ trọn vẹn câu nói khi chạy AI dựng video</div>
+    `;
+
+    const scanBtnRow = document.getElementById('acrr-scan-btn')?.parentElement;
+    if (scanBtnRow) scanBtnRow.insertAdjacentElement('beforebegin', box);
+    else rrCard.appendChild(box);
+
+    document.getElementById('acscf-en').onchange = (e) => { cfg.enabled = e.target.checked; saveCfg(); };
+    document.getElementById('acscf-order').onchange = (e) => { cfg.keepOrder = e.target.checked; saveCfg(); };
+    document.getElementById('acscf-merge').onchange = (e) => { cfg.mergeAdjacent = e.target.checked; saveCfg(); };
+    document.getElementById('acscf-pad').onchange = (e) => { cfg.padSec = Number(e.target.value) || 0.20; saveCfg(); };
+    document.getElementById('acscf-gap').onchange = (e) => { cfg.mergeGapSec = Number(e.target.value) || 1.2; saveCfg(); };
+    return true;
+  }
+
+  let tries = 0;
+  const boot = setInterval(() => {
+    if (mountSeamlessControls() || ++tries > 60) clearInterval(boot);
+  }, 250);
+})();
