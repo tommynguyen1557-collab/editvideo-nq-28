@@ -1,6 +1,6 @@
 /**
- * AutoCut Studio AI — Patch Phần 2: Real-Speech Subtitle Lock & Anti-Stuck Scene Sync
- * Khóa phụ đề 100% theo lời nói thật 16kHz từ giây đầu đến giây cuối + vá lỗi mất chữ sau giây thứ 5.
+ * AutoCut Studio AI — Patch Phần 2 v1.2: Real-Speech Subtitle Lock + Mouth-Sync Delay & Punctuation Pacing
+ * Khóa 100% lời nói thật + lùi nhịp chữ mặc định +0.50s khớp khẩu hình (có thanh trượt tinh chỉnh -0.5s -> +1.2s).
  * CÁCH LY 100%: Không cần sửa pro-captions-broll.js hay các add-on cũ.
  */
 (function () {
@@ -8,21 +8,27 @@
 
   const V6_CACHE_KEY = 'autocut_studio_v6_cache';
   const LOCK_PREF_KEY = 'autocut_real_speech_lock';
+  const DELAY_PREF_KEY = 'autocut_real_speech_delay_sec';
   const FAKE_SUB_RX = /(lắng nghe chia sẻ|nắm bắt thông tin|kiến thức chuyên sâu|chia sẻ hữu ích|thông tin quan trọng|đừng bỏ lỡ video này)/i;
 
   let lockEnabled = localStorage.getItem(LOCK_PREF_KEY) !== '0';
+  let subDelaySec = Number(localStorage.getItem(DELAY_PREF_KEY));
+  if (!Number.isFinite(subDelaySec)) subDelaySec = 0.50;
+
   let trackedFiles = [];
-  const clipTranscripts = new Map(); // clipIndex -> subtitles[]
+  const clipTranscripts = new Map();
   let pendingSubSwap = null;
   let firstObservedProgEl = null;
   let activeProgEl = null;
   let activeProgMirrorObs = null;
 
+  window.__acGetSubDelaySec = () => subDelaySec;
+
   function fileKey(f) {
     return f ? `${f.name}:${f.size}:${f.lastModified || 0}` : '';
   }
 
-  // 1. VÁ LỖI KẸT CẢNH #1 (MẤT PHỤ ĐỀ SAU GIÂY THỨ 5) TRONG pro-captions-broll.js
+  // 1. VÁ LỖI KẸT CẢNH #1 TRONG pro-captions-broll.js
   if (!window.__acProgRelayPatched && typeof MutationObserver !== 'undefined') {
     window.__acProgRelayPatched = true;
     const origObserve = MutationObserver.prototype.observe;
@@ -53,7 +59,7 @@
       job.then((res) => {
         if (res && Array.isArray(res.subtitles) && res.subtitles.length) {
           clipTranscripts.set(idx, res.subtitles.map((s) => ({ ...s, clipIndex: idx })));
-          updateLockStatusText(`✓ Sẵn sàng ${countCachedLines()} câu thoại thật 16kHz`, '#4ade80');
+          updateLockStatusText(`✓ Sẵn sàng ${countCachedLines()} câu thoại thật (trễ +${subDelaySec.toFixed(2)}s)`, '#4ade80');
         }
       }).catch(() => {});
     }, 450);
@@ -92,31 +98,67 @@
     return merged;
   }
 
-  // 3. CHIẾU TOÁN HỌC 100% LỜI THOẠI THẬT LÊN TỪNG CẢNH & CHIA CỤM ĐỀU 3-5 TỪ
-  function splitBalancedSub(text, startSec, endSec, highlight) {
+  // 3. CHIA CỤM ĐỀU 3-5 TỪ CÓ TRỌNG SỐ ÂM TIẾT + DẤU CÂU (KHÔNG CHẠY VƯỢT GIỌNG NÓI)
+  function wordWeight(w) {
+    const clean = String(w || '').replace(/[.,!?;:…]/g, '');
+    let wt = Math.max(1.8, clean.length * 0.65 + 1.3);
+    if (/[.!?…]$/.test(w)) wt += 3.2;
+    else if (/[,;:]$/.test(w)) wt += 2.0;
+    return wt;
+  }
+
+  function splitWeightedSub(text, startSec, endSec, highlight) {
     const words = String(text || '').trim().split(/\s+/).filter(Boolean);
     if (!words.length) return [];
     if (words.length <= 5) {
-      return [{ startSec: Number(startSec.toFixed(2)), endSec: Number(Math.max(startSec + 0.28, endSec).toFixed(2)), text: words.join(' '), highlight }];
+      return [{
+        startSec: Number(startSec.toFixed(2)),
+        endSec: Number(Math.max(startSec + 0.30, endSec).toFixed(2)),
+        text: words.join(' '),
+        highlight
+      }];
     }
     const parts = Math.ceil(words.length / 5);
     const perPart = Math.ceil(words.length / parts);
-    const totalDur = Math.max(0.4, endSec - startSec);
+    const weights = words.map(wordWeight);
+    const totalW = weights.reduce((a, b) => a + b, 0) || 1;
+    const totalDur = Math.max(0.45, endSec - startSec);
     const out = [];
     let cursor = startSec;
+
     for (let i = 0; i < words.length; i += perPart) {
       const slice = words.slice(i, i + perPart);
-      const dur = totalDur * (slice.length / words.length);
+      const sliceW = weights.slice(i, i + perPart).reduce((a, b) => a + b, 0);
+      const dur = totalDur * (sliceW / totalW);
       const segEnd = i + perPart >= words.length ? endSec : cursor + dur;
       out.push({
         startSec: Number(cursor.toFixed(2)),
-        endSec: Number(Math.max(cursor + 0.26, segEnd).toFixed(2)),
+        endSec: Number(Math.max(cursor + 0.28, segEnd).toFixed(2)),
         text: slice.join(' '),
         highlight
       });
       cursor = segEnd;
     }
     return out;
+  }
+
+  function applyMouthSyncOffset(subs, totalOutDur) {
+    if (!Array.isArray(subs) || !subs.length) return [];
+    const shift = Number(subDelaySec) || 0;
+    const maxT = Math.max(1, Number(totalOutDur) || 60);
+    const shifted = subs.map((s) => {
+      const st = Math.max(0, Math.min(maxT - 0.25, (Number(s.startSec) || 0) + shift));
+      const en = Math.min(maxT, Math.max(st + 0.28, (Number(s.endSec) || st + 1.2) + shift + 0.08));
+      return { ...s, startSec: Number(st.toFixed(2)), endSec: Number(en.toFixed(2)) };
+    });
+
+    // Giữ các câu nối tiếp sạch gọn, không đè mốc giây lên nhau
+    for (let i = 0; i < shifted.length - 1; i++) {
+      if (shifted[i].endSec > shifted[i + 1].startSec - 0.02) {
+        shifted[i].endSec = Number(Math.max(shifted[i].startSec + 0.22, shifted[i + 1].startSec - 0.02).toFixed(2));
+      }
+    }
+    return shifted;
   }
 
   function projectTranscriptToSegments(realLines, segments) {
@@ -158,14 +200,14 @@
 
         const outSt = outCursor + (ovStart - sStart) / spd;
         const outEn = outCursor + (ovEnd - sStart) / spd;
-        splitBalancedSub(txt, outSt, outEn, String(line.highlight || '').trim()).forEach((s) => out.push(s));
+        splitWeightedSub(txt, outSt, outEn, String(line.highlight || '').trim()).forEach((s) => out.push(s));
       }
       outCursor += segOutDur;
     }
-    return out;
+    return applyMouthSyncOffset(out, outCursor);
   }
 
-  // 4. ĐÍNH KÈM LỜI THOẠI THẬT VÀO FETCH & ÉP PHỤ ĐỀ THẬT VÀO PLAN TRẢ VỀ
+  // 4. ĐÍNH KÈM LỜI THOẠI THẬT VÀO FETCH & ÉP PHỤ ĐỀ KHỚP KHẨU HÌNH
   const prevFetch = window.fetch.bind(window);
   window.fetch = async function (input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || '';
@@ -205,7 +247,7 @@
           if (projected.length) {
             data.plan.subtitles = projected;
             data.plan.voiceoverScript = projected.map((s) => s.text).join(' ');
-            updateLockStatusText(`✓ Đã khóa ${projected.length} câu lời nói thật (0.0s → ${projected[projected.length - 1].endSec}s)`, '#4ade80');
+            updateLockStatusText(`✓ Đã khóa ${projected.length} câu (nhịp ${subDelaySec >= 0 ? '+' : ''}${subDelaySec.toFixed(2)}s)`, '#4ade80');
             return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
           }
         } else if (Array.isArray(data.plan.subtitles)) {
@@ -217,14 +259,13 @@
     return res;
   };
 
-  // 5. NÚT ĐỒNG BỘ 1 CHẠM TRONG BƯỚC 3 + THEO DÕI CLIP & TIẾN TRÌNH
   function updateLockStatusText(msg, color = '#94a3b8') {
     const el = document.getElementById('acrsl-status');
     if (el) { el.textContent = msg; el.style.color = color; }
   }
 
   async function forceSyncRealSubsNow() {
-    updateLockStatusText('⏳ Đang lấy lời nói thật 16kHz khớp vào từng cảnh...', '#38bdf8');
+    updateLockStatusText('⏳ Đang khớp lại nhịp phụ đề theo khẩu hình...', '#38bdf8');
     let plan = null;
     try {
       const cache = JSON.parse(localStorage.getItem(V6_CACHE_KEY) || 'null');
@@ -251,14 +292,12 @@
     const cpBtn = document.getElementById('ac-send-copilot');
     if (cpInp && cpBtn) {
       pendingSubSwap = {
-        reply: `🔒 Đã khóa ${projected.length} câu phụ đề 100% lời nói thật (0.0s → ${projected[projected.length - 1].endSec}s)!`,
+        reply: `🔒 Đã đồng bộ ${projected.length} câu lời nói thật (nhịp chữ ${subDelaySec >= 0 ? '+' : ''}${subDelaySec.toFixed(2)}s)!`,
         plan
       };
-      cpInp.value = '[Real-Speech Lock] Đồng bộ phụ đề 100% lời nói thật';
+      cpInp.value = '[Real-Speech Lock] Đồng bộ nhịp phụ đề';
       cpBtn.click();
-      updateLockStatusText(`✓ Đã đồng bộ ${projected.length} câu lời nói thật vào bản dựng!`, '#4ade80');
-    } else {
-      updateLockStatusText('⚠️ Hãy mở bản dựng ở Bước 4 rồi bấm đồng bộ lại.', '#fbbf24');
+      updateLockStatusText(`✓ Đã áp nhịp ${subDelaySec >= 0 ? '+' : ''}${subDelaySec.toFixed(2)}s cho ${projected.length} câu!`, '#4ade80');
     }
   }
 
@@ -268,15 +307,22 @@
 
     const bar = document.createElement('div');
     bar.id = 'acrsl-bar';
-    bar.style.cssText = 'margin:6px 0 8px; padding:7px 9px; border-radius:9px; background:#091426; border:1px solid #0284c7;';
+    bar.style.cssText = 'margin:6px 0 8px; padding:8px 9px; border-radius:9px; background:#091426; border:1px solid #0284c7;';
     bar.innerHTML = `
       <label style="display:flex; align-items:center; gap:6px; font-size:11px; font-weight:700; color:#7dd3fc; cursor:pointer;">
         <input type="checkbox" id="acrsl-chk" ${lockEnabled ? 'checked' : ''} />
-        🔒 Khóa 100% phụ đề lời nói thật (chống AI bịa chữ & mất chữ)
+        🔒 Khóa 100% phụ đề lời nói thật & căn khẩu hình
       </label>
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-top:5px;">
-        <span id="acrsl-status" style="font-size:10px; color:#94a3b8;">Tự nhận lời thoại 16kHz khi chọn video</span>
-        <button type="button" class="acp-btn" id="acrsl-sync-btn" style="padding:3px 8px; font-size:10px; background:#0369a1;">🔄 Đồng bộ ngay</button>
+      <div style="margin-top:6px; font-size:10.5px; color:#cbd5e1;">
+        <div style="display:flex; justify-content:space-between;">
+          <span>⏱️ Căn độ trễ chữ (chữ nhanh → kéo tăng +):</span>
+          <b id="acrsl-delay-lbl" style="color:#fde047;">${subDelaySec >= 0 ? '+' : ''}${subDelaySec.toFixed(2)}s</b>
+        </div>
+        <input type="range" id="acrsl-delay" min="-0.5" max="1.2" step="0.05" value="${subDelaySec}" style="width:100%;" />
+      </div>
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-top:4px;">
+        <span id="acrsl-status" style="font-size:10px; color:#94a3b8;">Mặc định lùi +0.50s chống chữ chạy nhanh</span>
+        <button type="button" class="acp-btn" id="acrsl-sync-btn" style="padding:3px 8px; font-size:10px; background:#0369a1;">🔄 Áp nhịp ngay</button>
       </div>
     `;
     const karChk = document.getElementById('accb-kar-chk')?.closest('label');
@@ -286,6 +332,11 @@
     document.getElementById('acrsl-chk').onchange = (e) => {
       lockEnabled = e.target.checked;
       localStorage.setItem(LOCK_PREF_KEY, lockEnabled ? '1' : '0');
+    };
+    document.getElementById('acrsl-delay').oninput = (e) => {
+      subDelaySec = Number(e.target.value) || 0;
+      localStorage.setItem(DELAY_PREF_KEY, String(subDelaySec));
+      document.getElementById('acrsl-delay-lbl').textContent = `${subDelaySec >= 0 ? '+' : ''}${subDelaySec.toFixed(2)}s`;
     };
     document.getElementById('acrsl-sync-btn').onclick = forceSyncRealSubsNow;
 
